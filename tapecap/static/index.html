@@ -286,12 +286,12 @@ function renderSettings(){
     <tr><td>Drives</td><td>${DEV.drives.map(d => esc(d.path)+" <span class=mute>"+gb(d.free)+" free</span>").join("<br>")}</td></tr></table>
     <p><button class="b" onclick="rescan()">↻ Re-scan devices</button> <button class="b" onclick="cloudCheck()">☁️ Test cloud connection</button> <span id="cloudCheck" class="small"></span></p></div>
     <datalist id="drives">${DEV.drives.map(d => `<option value="${esc(d.path)}">`).join("")}</datalist>`;
-  $("#settings").innerHTML = info + SECTIONS.map(([t, fields]) => `<div class="card"><h2>${esc(t)}</h2><div class="set">${fields.map(field).join("")}</div></div>`).join("");
+  $("#settings").innerHTML = info + SECTIONS.map(([t, fields]) => [t, fields.filter(f => f[0] in CFG.config)]).filter(([, fs]) => fs.length).map(([t, fields]) => `<div class="card"><h2>${esc(t)}</h2><div class="set">${fields.map(field).join("")}</div></div>`).join("");
 }
 async function rescan(){ DEV = await api("/api/rescan", {}); renderSettings(); }
 async function saveSettings(){
   const out = {};
-  SECTIONS.forEach(([, fs]) => fs.forEach(([k, , type]) => { const el = $("#f_"+k); out[k] = type === "bool" ? el.checked : el.value; }));
+  SECTIONS.forEach(([, fs]) => fs.forEach(([k, , type]) => { const el = $("#f_"+k); if (el) out[k] = type === "bool" ? el.checked : el.value; }));
   document.querySelectorAll(".err").forEach(e => e.textContent = "");
   const r = await api("/api/config", out);
   if (!r.ok){ Object.entries(r.errors || {}).forEach(([k, m]) => { const e = $("#e_"+k); if (e) e.textContent = m; });

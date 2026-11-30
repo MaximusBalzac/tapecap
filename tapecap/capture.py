@@ -205,7 +205,8 @@ class Capture(threading.Thread):
                 continue
             raw = os.path.join(cfg["work_dir"], f)
             out = os.path.join(cfg["originals_dir"], f[:-4] + "_recovered.mp4")
-            self.event(f"Recovering unfinished recording {f}")
+            self._set("saving", f"Saving a recording that was cut off by a restart ({f}) – please wait "
+                                f"before playing the next tape")
             if self._save(cfg, raw, out):
                 os.remove(raw)
                 self.event(f"Recovered -> {out}")

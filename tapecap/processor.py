@@ -458,10 +458,13 @@ def main():
         # cloud uploads/downloads run alongside local processing (mostly waiting on the network)
         while running:
             try:
-                cloud.sync(config.load(), notify, status=lambda **kw: status.set(**kw))
+                c = config.load()
+                cloud.sync(c, notify, status=lambda **kw: status.set(force=kw.get("cloud") is None, **kw))
+                if c.get("cloud_upscale", "off") != "off" and cloud.summary(c).get("uploaded"):
+                    cloud.remote_progress(c)          # live Colab / Cloud Run progress for the panel
             except Exception as e:
                 log(f"Cloud sync error: {e}")
-            for _ in range(30):
+            for _ in range(60):
                 if not running:
                     break
                 time.sleep(1)

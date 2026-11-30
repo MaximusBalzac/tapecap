@@ -206,6 +206,14 @@ class Handler(BaseHTTPRequestHandler):
             st["disk"] = disk_free(cfg["library_dir"])
             st["library_dir"] = cfg["library_dir"]
             st["host"] = socket.gethostname()
+            if cfg.get("cloud_upscale", "off") != "off":
+                done = read_json(state_path(cfg), {})
+                st["cloud"] = {"backend": cfg["cloud_upscale_backend"], "colab_url": cloud.COLAB_URL,
+                               "counts": cloud.summary(cfg),
+                               "transfer": st["processor"].get("cloud"),
+                               "remote": read_json(os.path.join(config.STATE_DIR, "cloud_remote.json"), {}),
+                               "waiting": [os.path.basename(e.get("folder", n)) for n, e in done.items()
+                                           if e.get("cloud") == "uploaded"]}
             return self._json(st)
         if path == "/api/preview.png":
             png = self.capture.preview_png()

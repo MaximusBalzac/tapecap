@@ -44,6 +44,23 @@ def _rc(cfg, *args, timeout=3600):
     return r.stdout
 
 
+def _transfer(cfg, src, dst, label, status, timeout):
+    """rclone copyto with live percentage reported through status(cloud={...})."""
+    rc = rclone_path(cfg)
+    p = subprocess.Popen([rc, "copyto", src, dst, "--stats", "3s", "--stats-one-line", "-v"],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    t0, tail = time.time(), []
+    for line in p.stdout:
+        tail = (tail + [line])[-5:]
+        m = re.search(r"(\d+)%.*?([\d.]+\s*\w?i?B/s)(?:.*?ETA\s*([\dhms-]+))?", line)
+        if m and status:
+            status(cloud={**label, "pct": int(m.group(1)), "speed": m.group(2), "eta": m.group(3)})
+        if time.time() - t0 > timeout:
+            p.kill()
+    if p.wait() != 0:
+        raise RuntimeError(f"rclone copyto failed: {''.join(tail).strip()[-300:]}")
+
+
 def base(cfg):
     return f"{cfg['cloud_remote']}:{cfg['cloud_path'].strip('/')}"
 
@@ -118,14 +135,14 @@ def _set(cfg, name, **kw):
         write_json(_state_path(cfg), st)
 
 
-def _install_result(cfg, name, entry, remote_file, notify):
+def _install_result(cfg, name, entry, remote_file, notify, status=None):
     folder = entry["folder"]
     stem = os.path.basename(folder)
     lib = os.path.join(folder, stem + ".mp4")
     tmp = os.path.join(cfg["work_dir"], "cloud", remote_file)
     os.makedirs(os.path.dirname(tmp), exist_ok=True)
     log(f"Cloud: downloading upscaled {remote_file}")
-    _rc(cfg, "copyto", f"{base(cfg)}/upscaled/{remote_file}", tmp, timeout=6 * 3600)
+    _transfer(cfg, f"{base(cfg)}/upscaled/{remote_file}", tmp, {"action": "downloading", "tape": name}, status, 6 * 3600)
     hd, sd = probe(tmp), probe(lib)
     if abs(hd["duration"] - sd["duration"]) > 1.5 or hd["height"] <= sd["height"]:
         os.remove(tmp)
@@ -165,6 +182,10 @@ def sync(cfg, notify, status=None):
         return
     _last["t"] = time.time()
     st = read_json(_state_path(cfg), {})
+    for n, e in st.items():
+        if e.get("cloud") == "uploading":          # interrupted upload (restart) -> try again
+            _set(cfg, n, cloud="queued")
+    st = read_json(_state_path(cfg), {})
     active = {e.get("cloud_file"): n for n, e in st.items() if e.get("cloud") == "uploaded"}
     if not active and not any(e.get("cloud") == "queued" for e in st.values()):
         return
@@ -173,7 +194,7 @@ def sync(cfg, notify, status=None):
         name = active.get(f["Name"])
         if name and not f["Name"].endswith(".part"):
             try:
-                _install_result(cfg, name, st[name], f["Name"], notify)
+                _install_result(cfg, name, st[name], f["Name"], notify, status)
             except Exception as e:
                 log(f"Cloud: {f['Name']}: {e}")
                 _set(cfg, name, cloud="failed", cloud_error=str(e)[:300])
@@ -196,8 +217,7 @@ def sync(cfg, notify, status=None):
             break                                   # wait until the cloud side has room
         remote_file = stem + ".mp4"
         log(f"Cloud: uploading {remote_file} ({size / 1e9:.1f} GB)")
-        if status:
-            status(cloud=f"uploading {remote_file}")
+        _set(cfg, name, cloud="uploading")
         job = os.path.join(cfg["work_dir"], "cloud", stem + ".json")
         os.makedirs(os.path.dirname(job), exist_ok=True)
         with open(job, "w") as fh:
@@ -205,15 +225,19 @@ def sync(cfg, notify, status=None):
                        "name": name}, fh)
         try:
             _rc(cfg, "copyto", job, f"{base(cfg)}/to_upscale/{stem}.json", timeout=300)
-            _rc(cfg, "copyto", src, f"{base(cfg)}/to_upscale/{remote_file}", timeout=12 * 3600)
+            _transfer(cfg, src, f"{base(cfg)}/to_upscale/{remote_file}", {"action": "uploading", "tape": name},
+                      status, 12 * 3600)
         except Exception as ex:
             log(f"Cloud: upload failed: {ex}")
+            _set(cfg, name, cloud="queued", cloud_error=f"upload failed, will retry: {str(ex)[:200]}")
             break
-        _set(cfg, name, cloud="uploaded", cloud_file=remote_file, cloud_sent=time.strftime("%Y-%m-%d %H:%M"))
+        _set(cfg, name, cloud="uploaded", cloud_file=remote_file, cloud_sent=time.strftime("%Y-%m-%d %H:%M"),
+             cloud_error=None)
         in_flight += size
         uploaded += 1
     if status:
         status(cloud=None)
+    remote_progress(cfg, status)
     st = read_json(_state_path(cfg), {})
     waiting = [e for e in st.values() if e.get("cloud") == "uploaded"]
     if not waiting:
@@ -226,6 +250,18 @@ def sync(cfg, notify, status=None):
     elif uploaded:
         notify(cfg, f"☁️ {len(waiting)} tape(s) are in Google Drive ready to upscale.\n"
                     f"Open the TapeCap Colab notebook and press Run all:\n{COLAB_URL}")
+
+
+def remote_progress(cfg, status=None):
+    """Read the upscaler's progress (<base>/status.json, written by Colab / Cloud Run)."""
+    try:
+        d = json.loads(_rc(cfg, "cat", f"{base(cfg)}/status.json", timeout=60) or "{}")
+    except Exception:
+        d = {}
+    write = os.path.join(config.STATE_DIR, "cloud_remote.json")
+    from .util import write_json as _w
+    _w(write, d)
+    return d
 
 
 # ------------------------------------------------------- Google Cloud Run --

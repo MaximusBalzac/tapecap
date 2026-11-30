@@ -106,6 +106,22 @@ class Upscaler:
 
 
 # --------------------------------------------------------------- one tape --
+STATUS = {"path": None}
+
+
+def publish(**kw):
+    """Progress for TapeCap to show (it reads <base>/status.json from the cloud folder)."""
+    if not STATUS["path"]:
+        return
+    kw["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    try:
+        with open(STATUS["path"] + ".part", "w") as f:
+            json.dump(kw, f)
+        os.replace(STATUS["path"] + ".part", STATUS["path"])
+    except OSError:
+        pass
+
+
 def upscale_tape(src, out, work, up, factor):
     info = probe(src)
     w, h, fps, fps_str = info["w"], info["h"], info["fps"], info["fps_str"]
@@ -145,7 +161,10 @@ def upscale_tape(src, out, work, up, factor):
         done_frames += got
         rate = done_frames / (time.time() - t0)
         left = sum(1 for j in range(k + 1, chunks) if not os.path.exists(os.path.join(work, f"seg_{j:05d}.mp4")))
-        log(f"  chunk {k + 1}/{chunks}  {rate:.1f} frames/s  ~{left * per / max(rate, 0.1) / 60:.0f} min left")
+        eta = left * per / max(rate, 0.1) / 60
+        log(f"  chunk {k + 1}/{chunks}  {rate:.1f} frames/s  ~{eta:.0f} min left")
+        publish(state="upscaling", tape=os.path.basename(src), pct=round(100 * (chunks - left) / chunks, 1),
+                eta_min=round(eta), fps=round(rate, 1))
     lst = os.path.join(work, "list.txt")
     with open(lst, "w") as f:
         for k in range(chunks):
@@ -168,6 +187,7 @@ def main():
     ap.add_argument("--fake", action="store_true", help="no AI model, plain scaling (for testing)")
     a = ap.parse_args()
     inbox, outdir = os.path.join(a.base, "to_upscale"), os.path.join(a.base, "upscaled")
+    STATUS["path"] = os.path.join(a.base, "status.json")
     os.makedirs(inbox, exist_ok=True)
     os.makedirs(outdir, exist_ok=True)
     todo = sorted(f for f in glob.glob(os.path.join(inbox, "*.mp4"))
@@ -188,10 +208,12 @@ def main():
         if model not in ups:
             ups[model] = Upscaler(model, fake=a.fake)
         log(f"Upscaling {name} ({job['factor']}x, {model})")
+        publish(state="upscaling", tape=name, pct=0, eta_min=None, fps=None)
         t0 = time.time()
         upscale_tape(src, os.path.join(outdir, name), os.path.join(a.base, "work", name[:-4]), ups[model],
                      int(job["factor"]))
         log(f"✅ {name} done in {(time.time() - t0) / 60:.0f} min – TapeCap will download it automatically")
+    publish(state="finished", tape=None, pct=100)
     log("All done. You can close this tab.")
 
 

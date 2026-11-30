@@ -63,6 +63,7 @@ dialog .x{position:absolute;top:8px;right:8px}
     <div class="card"><h2>Live picture</h2><img id="preview" alt=""><p class="mute small" id="prevNote">Solid blue = nothing playing.</p></div>
   </div>
   <div class="card"><h2>Processing</h2><div id="proc"></div></div>
+  <div class="card" id="cloudCard" hidden><h2>Cloud upscaling</h2><div id="cloud"></div></div>
   <div class="card"><h2>Activity</h2><div class="ev" id="events"></div></div>
 </section>
 
@@ -117,6 +118,27 @@ async function refresh(){
   if (p.queue && p.queue.length) h += `<p class="small">Waiting: ${p.queue.map(esc).join(", ")}</p>`;
   if (p.last) h += `<p class="small mute">Last: ${esc(p.last.tape)} — ${p.last.ok ? "finished" : "failed: "+esc(p.last.error||"")} ${esc(p.last.done)}</p>`;
   $("#proc").innerHTML = h;
+  const c = s.cloud; $("#cloudCard").hidden = !c || !(c.transfer || Object.keys(c.counts || {}).some(k => k !== "done"));
+  if (c){
+    let h = "";
+    const tr = c.transfer;
+    if (tr && tr.action) h += `<b>${tr.action === "uploading" ? "⬆️ Uploading" : "⬇️ Downloading"} ${esc(tr.tape)}</b>
+        <div class="bar"><i style="width:${tr.pct||0}%"></i></div><div class="small mute">${tr.pct||0}% · ${esc(tr.speed||"")}${tr.eta && tr.eta !== "-" ? " · " + esc(tr.eta) + " left" : ""}</div>`;
+    const r = c.remote || {};
+    if (c.waiting && c.waiting.length){
+      if (r.state === "upscaling" && r.tape){
+        const age = (Date.now() - new Date(r.updated).getTime()) / 60000;
+        h += `<p><b>✨ Upscaling in ${c.backend === "gcloud" ? "Google Cloud" : "Colab"}: ${esc(r.tape)}</b></p>
+          <div class="bar"><i style="width:${r.pct||0}%"></i></div>
+          <div class="small mute">${(r.pct||0).toFixed(0)}%${r.eta_min != null ? " · about " + r.eta_min + " min left" : ""}${r.fps ? " · " + r.fps + " frames/s" : ""} · updated ${Math.round(age)} min ago${age > 15 ? " – the Colab session may have stopped; open it and Run all again" : ""}</div>`;
+      } else {
+        h += `<p>☁️ ${c.waiting.length} tape(s) are in Google ${c.backend === "gcloud" ? "Cloud – the upscaler is starting" : `Drive, ready to upscale. <a href="${c.colab_url}" target="_blank"><b>Open the Colab notebook</b></a>, choose an L4 (or T4) GPU and press <i>Run all</i>.`}</p>`;
+      }
+      h += `<div class="small mute">In the cloud: ${c.waiting.map(esc).join(", ")}</div>`;
+    }
+    const q = (c.counts || {}).queued; if (q) h += `<p class="small">Waiting to upload: ${q}</p>`;
+    $("#cloud").innerHTML = h || `<span class="mute">Nothing in the cloud.</span>`;
+  }
   $("#events").innerHTML = s.events.map(e => `<div><span class="mute">${esc(e.time.slice(5,16))}</span> ${esc(e.msg)}</div>`).join("");
 }
 async function stopRec(){ if (confirm("Stop recording now? The tape so far will be saved.")) await api("/api/stop", {}); }
@@ -135,7 +157,7 @@ async function loadLibrary(){
       <h3>${t.filmed && t.filmed.length ? "📅 " + esc(fmtDates(t.filmed)) : esc(t.name)}</h3>
       ${t.filmed && t.filmed.length ? `<div class="small mute">${esc(t.original || t.name)}</div>` : ""}
       <span class="tag ${t.status}">${t.status}</span> <span class="small mute">${esc(t.length)} ${t.picture ? "· "+esc(t.picture) : ""} ${t.size ? "· "+gb(t.size) : ""}</span>
-      ${t.cloud ? `<span class="tag ${t.cloud === "failed" ? "failed" : "processing"}">${{queued:"☁️ waiting to upload", uploaded:"☁️ in the cloud – upscaling", done:"✨ upscaled in the cloud", failed:"☁️ cloud upscale failed"}[t.cloud] || t.cloud}</span>` : ""}
+      ${t.cloud ? `<span class="tag ${t.cloud === "failed" ? "failed" : "processing"}">${{queued:"☁️ waiting to upload", uploading:"☁️ uploading…", uploaded:"☁️ in the cloud – see Status for progress", done:"✨ upscaled in the cloud", failed:"☁️ cloud upscale failed"}[t.cloud] || t.cloud}</span>` : ""}
       ${t.cloud_error ? `<div class="small" style="color:var(--rec)">${esc(t.cloud_error)}</div>` : ""}
       ${t.error ? `<div class="small" style="color:var(--rec)">${esc(t.error).slice(0,200)}</div>` : ""}
       <div class="acts">
@@ -149,7 +171,7 @@ async function loadLibrary(){
 }
 function cloudBtn(t){
   if (t.status !== "done" || !t.original || !t.folder) return "";
-  if (t.cloud === "queued" || t.cloud === "uploaded") return `<button class="b" onclick="cloudUp('${esc(t.original)}','cancel')">Cancel cloud upscale</button>`;
+  if (t.cloud === "queued" || t.cloud === "uploaded" || t.cloud === "uploading") return `<button class="b" onclick="cloudUp('${esc(t.original)}','cancel')">Cancel cloud upscale</button>`;
   if (t.cloud === "done" || (t.upscaled && t.upscaled !== false)) return "";
   return `<button class="b" onclick="cloudUp('${esc(t.original)}','queue')">☁️ Upscale in the cloud</button>`;
 }

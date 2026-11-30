@@ -321,6 +321,16 @@ class Capture(threading.Thread):
                 reason = f"Reached the {cfg['max_record_minutes']} min limit"
                 last_content = n
                 break
+            if n == MON_FPS * 10 and last_content > MON_FPS * 5:
+                # 10 s in with real picture: tell the user it's recording (with a snapshot)
+                snap = os.path.join(cfg["work_dir"], "recording_started.png")
+                try:
+                    with open(snap, "wb") as fh:
+                        fh.write(png_bytes(f))
+                except OSError:
+                    snap = None
+                notify(cfg, f"🔴 Recording started ({started.strftime('%-I:%M %p')}) – tape is playing.\n"
+                            f"I'll message again when it finishes.", snap)
             if n % (MON_FPS * 300) == 0:
                 log(f"Recording… {n / MON_FPS / 60:.0f} min")
         self.event(reason)

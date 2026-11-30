@@ -9,7 +9,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config, devices
+from . import cloud, config, devices
 from .notify import hermes_path
 from .processor import CANCEL, FAILED, STATUS, state_path
 from .util import disk_free, read_json, write_json
@@ -99,6 +99,8 @@ def library(cfg):
                       "length": length.group(1) if length else "",
                       "picture": pic.group(1).strip() if pic else "",
                       "filmed": [x["date"] for x in entry.get("filmed", [])],
+                      "cloud": entry.get("cloud"), "cloud_error": entry.get("cloud_error"),
+                      "upscaled": entry.get("upscaled"),
                       "original": orig if orig in origs else None,
                       "original_path": origs.get(orig),
                       "size": sum(os.path.getsize(os.path.join(p, f)) for f in files)})
@@ -285,6 +287,15 @@ class Handler(BaseHTTPRequestHandler):
             write_json(FAILED, f)
             shutil.rmtree(os.path.join(cfg["work_dir"], "process", name[:-4]), ignore_errors=True)
             return self._json({"ok": True})
+        if path == "/api/cloud_upscale":
+            name = os.path.basename(data.get("name", ""))
+            ok = cloud.cancel(cfg, name) if data.get("action") == "cancel" else cloud.queue(cfg, name)
+            cloud._last["t"] = 0                    # sync at the next opportunity
+            return self._json({"ok": ok})
+        if path == "/api/cloud_check":
+            ok, msg = cloud.check(cfg)
+            return self._json({"ok": ok, "message": msg, "colab_url": cloud.COLAB_URL,
+                               "rclone": cloud.rclone_path(cfg), "counts": cloud.summary(cfg)})
         if path == "/api/cancel":
             open(CANCEL, "w").close()
             return self._json({"ok": True})

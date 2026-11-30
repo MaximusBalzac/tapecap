@@ -10,12 +10,12 @@ WANT_UPSCALER=1
 
 echo "== Installing system packages"
 sudo apt-get update -qq
-sudo apt-get install -y -qq ffmpeg v4l-utils alsa-utils python3-venv vulkan-tools unzip curl >/dev/null
+sudo apt-get install -y -qq ffmpeg v4l-utils alsa-utils python3-venv vulkan-tools unzip curl rclone >/dev/null
 
 echo "== Python environment"
 [ -d "$APP/venv" ] || python3 -m venv "$APP/venv"
 "$APP/venv/bin/pip" install -q --upgrade pip
-"$APP/venv/bin/pip" install -q numpy faster-whisper rapidocr_onnxruntime
+"$APP/venv/bin/pip" install -q numpy faster-whisper rapidocr_onnxruntime google-auth requests
 
 if [ "$WANT_UPSCALER" = 1 ] && [ "$(uname -m)" = "x86_64" ] && [ ! -x "$APP/tools/realesrgan/realesrgan-ncnn-vulkan" ]; then
   echo "== Downloading Real-ESRGAN (AI upscaler, used only if a supported GPU is present)"

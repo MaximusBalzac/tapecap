@@ -60,6 +60,65 @@ When every chunk is done, they're joined and the audio, subtitles, chapters and 
 
 This keeps temporary disk use down to a few GB, however long the tape is. Finished chunks are kept, so if the computer is restarted mid-tape, upscaling **resumes from the last finished chunk**.
 
+## Upscaling in Google's cloud (no graphics card needed)
+
+TapeCap can send finished tapes to a Google GPU and bring the upscaled copies back into the library automatically. The standard copy is kept as `<name>_SD.mp4`. Turn it on in **Settings → Cloud upscaling**:
+- **selected**: only tapes where you press **☁️ Upscale in the cloud** in the Library
+- **all**: every newly processed tape
+
+Uploads go to *your* Google storage, and the cloud copies are deleted after download.
+
+TapeCap moves files with **rclone**, which `install.sh` installs. You connect it to Google once.
+
+### Option A – Google Colab (free, or faster with Colab Pro / Google AI Pro)
+
+You open a notebook and press **Run**. TapeCap does everything else.
+
+1. Connect Google Drive on the TapeCap computer:
+   ```bash
+   rclone config
+   ```
+   Choose **n** (new remote), name it `gdrive`, storage **drive**, then accept the defaults. When asked about auto config on a computer without a browser, answer **n**. It then shows a command to run on any computer that has a browser, and you paste the result back.
+2. In TapeCap **Settings → Cloud upscaling**:
+   - Cloud upscaling: `selected` (or `all`)
+   - Where: `colab`
+   - rclone remote: `gdrive`
+
+   Press **☁️ Test cloud connection**.
+3. Press **☁️ Upscale in the cloud** on a tape. TapeCap uploads it to *Google Drive → TapeCap/to_upscale* and messages you with the notebook link.
+4. Open **[the TapeCap Colab notebook](https://colab.research.google.com/github/MaximusBalzac/tapecap/blob/main/colab/TapeCap_Upscale.ipynb)**.
+   - Choose *Runtime → Change runtime type* → **L4 GPU** (Colab Pro / Google AI Pro; best value) or **T4 GPU** (free).
+   - Not TPU, not CPU, and High-RAM isn't needed.
+   - Then *Runtime → Run all*.
+5. Leave the tab open until it says **All done**. If the session ends, *Run all* again: it continues from the last finished minute. TapeCap checks Drive every 10 minutes, downloads results and sends "✨ Tape upscaled".
+
+Free Google Drive has 15 GB. TapeCap keeps at most `cloud_budget_gb` (8 GB) waiting in the cloud and sends more as space frees up.
+
+### Option B – Google Cloud Run (fully automatic, pay per use)
+
+No notebook to open: TapeCap starts a Cloud Run job with an **NVIDIA L4** GPU itself after uploading, and the job stops when the queue is empty. Expect roughly **$1 per hour of tape** (L4 GPU + CPU time on Cloud Run, plus a little storage), billed per second. Prices change; check the Cloud Run pricing page.
+
+1. In [Google Cloud Shell](https://shell.cloud.google.com), with billing enabled on a project:
+   ```bash
+   git clone https://github.com/MaximusBalzac/tapecap.git && cd tapecap
+   ./cloud/deploy_gcloud.sh <your-project-id> us-central1
+   ```
+   This enables the APIs and creates:
+   - a storage bucket (auto-deleting after 7 days as a safety net)
+   - the upscaler image (`cloud/Dockerfile`)
+   - a service account
+   - the GPU job
+
+   Finally it creates a key file, `tapecap-key.json`. If it stops with a **GPU quota** error, request Cloud Run L4 quota for the region and run it again.
+2. Copy `tapecap-key.json` to the TapeCap computer (e.g. `~/.config/tapecap/gcloud-key.json`), then run the `rclone config create gcs …` command the script printed.
+3. In **Settings → Cloud upscaling**, fill in:
+   - Where: `gcloud`
+   - rclone remote: `gcs`
+   - Cloud folder: `<bucket>/TapeCap`
+   - the project, region, job name and key-file path the script printed
+
+Both options run the same upscaler, [`colab/tapecap_upscale.py`](../colab/tapecap_upscale.py): Real-ESRGAN compact models on PyTorch/CUDA in fp16, 60-second resumable chunks, and audio, subtitles, chapters and title copied from the source.
+
 ## Installing Real-ESRGAN by hand
 
 `install.sh` does this on x86-64. For other setups, or a newer version:

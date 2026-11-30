@@ -135,14 +135,32 @@ async function loadLibrary(){
       <h3>${t.filmed && t.filmed.length ? "📅 " + esc(fmtDates(t.filmed)) : esc(t.name)}</h3>
       ${t.filmed && t.filmed.length ? `<div class="small mute">${esc(t.original || t.name)}</div>` : ""}
       <span class="tag ${t.status}">${t.status}</span> <span class="small mute">${esc(t.length)} ${t.picture ? "· "+esc(t.picture) : ""} ${t.size ? "· "+gb(t.size) : ""}</span>
+      ${t.cloud ? `<span class="tag ${t.cloud === "failed" ? "failed" : "processing"}">${{queued:"☁️ waiting to upload", uploaded:"☁️ in the cloud – upscaling", done:"✨ upscaled in the cloud", failed:"☁️ cloud upscale failed"}[t.cloud] || t.cloud}</span>` : ""}
+      ${t.cloud_error ? `<div class="small" style="color:var(--rec)">${esc(t.cloud_error)}</div>` : ""}
       ${t.error ? `<div class="small" style="color:var(--rec)">${esc(t.error).slice(0,200)}</div>` : ""}
       <div class="acts">
         ${mp4 ? `<button class="b" onclick="play('${mp4}','${srt}')">▶ Play</button><a class="b" href="${mp4}?download" download>Download</a>` : ""}
         ${t.files.includes("transcript.txt") ? `<a class="b" href="${base}transcript.txt" target="_blank">Transcript</a>` : ""}
         ${t.files.includes(t.name + "_SD.mp4") ? `<a class="b" href="${base}${encodeURIComponent(t.name+"_SD.mp4")}?download" download>Standard version</a>` : ""}
+        ${cloudBtn(t)}
         ${t.original && t.status !== "processing" ? `<button class="b" onclick="reprocess('${esc(t.original)}')">${t.status === "failed" ? "Retry" : "Re-process"}</button>` : ""}
       </div></div>`;
   }).join("");
+}
+function cloudBtn(t){
+  if (t.status !== "done" || !t.original || !t.folder) return "";
+  if (t.cloud === "queued" || t.cloud === "uploaded") return `<button class="b" onclick="cloudUp('${esc(t.original)}','cancel')">Cancel cloud upscale</button>`;
+  if (t.cloud === "done" || (t.upscaled && t.upscaled !== false)) return "";
+  return `<button class="b" onclick="cloudUp('${esc(t.original)}','queue')">☁️ Upscale in the cloud</button>`;
+}
+async function cloudUp(name, action){
+  if (action === "queue" && !confirm("Upload this tape to your Google cloud storage to be AI-upscaled? The cloud copy is deleted afterwards.")) return;
+  await api("/api/cloud_upscale", {name, action}); loadLibrary();
+}
+async function cloudCheck(){
+  const el = $("#cloudCheck"); el.textContent = "checking…";
+  const r = await api("/api/cloud_check", {});
+  el.innerHTML = (r.ok ? "✅ " : "⚠️ ") + esc(r.message) + (r.ok && CFG.config.cloud_upscale_backend === "colab" ? ` – <a href="${r.colab_url}" target="_blank">Open the Colab notebook</a>` : "");
 }
 function fmtDates(ds){
   const f = d => new Date(d + "T12:00:00").toLocaleDateString(undefined, {year:"numeric", month:"short", day:"numeric"});
@@ -217,6 +235,18 @@ const SECTIONS = [
   ["date_order","Number dates are written","select","MDY = US (3.16.90 is March 16). DMY = Europe (16.3.90)."],
   ["date_scan_every","Check a frame every (s)","number","Smaller = finds very short stamps, but slower."],
  ]],
+ ["Cloud upscaling (Google)", [
+  ["cloud_upscale","Cloud upscaling","select","off · selected = only tapes you pick in the Library (☁️ button) · all = every new tape. Uploads go to YOUR Google storage and are deleted afterwards."],
+  ["cloud_upscale_backend","Where","select","colab = Google Drive + the TapeCap Colab notebook (free T4; L4 with Colab Pro / Google AI Pro) – you press Run. gcloud = Google Cloud Run L4 job, fully automatic, pay per use (set up with cloud/deploy_gcloud.sh)."],
+  ["cloud_remote","rclone remote","text","Name of the rclone remote: your Google Drive (colab) or Cloud Storage (gcloud). Set it up once with: rclone config"],
+  ["cloud_path","Cloud folder","text","Folder on that remote. colab: TapeCap  ·  gcloud: <bucket>/TapeCap"],
+  ["cloud_budget_gb","Max GB in the cloud at once","number","Free Google Drive has 15 GB – keep this below that."],
+  ["cloud_model","Cloud AI model","select","realesr-animevideov3 = fast, smooth · realesr-general-x4v3 = more natural texture, slower"],
+  ["gcloud_project","Google Cloud project ID","text","gcloud only"],
+  ["gcloud_region","Google Cloud region","text","gcloud only – a region with Cloud Run L4 GPUs, e.g. us-central1"],
+  ["gcloud_job","Cloud Run job name","text","gcloud only"],
+  ["gcloud_key_file","Service-account key file","text","gcloud only – path on this computer to the JSON key from deploy_gcloud.sh"],
+ ]],
  ["Notifications", [
   ["notify","Phone messages","select","“hermes” sends Telegram messages through Hermes Agent."],
   ["notify_target","Send to","text","e.g. telegram:123456789"],
@@ -254,7 +284,7 @@ function renderSettings(){
     <tr><td>Upscaler</td><td>${DEV.upscaler ? esc(DEV.upscaler) : "not installed"}<br><b>${plan}</b></td></tr>
     <tr><td>Speech-to-text</td><td>${DEV.whisper ? "installed" : "not installed"}</td></tr>
     <tr><td>Drives</td><td>${DEV.drives.map(d => esc(d.path)+" <span class=mute>"+gb(d.free)+" free</span>").join("<br>")}</td></tr></table>
-    <p><button class="b" onclick="rescan()">↻ Re-scan devices</button></p></div>
+    <p><button class="b" onclick="rescan()">↻ Re-scan devices</button> <button class="b" onclick="cloudCheck()">☁️ Test cloud connection</button> <span id="cloudCheck" class="small"></span></p></div>
     <datalist id="drives">${DEV.drives.map(d => `<option value="${esc(d.path)}">`).join("")}</datalist>`;
   $("#settings").innerHTML = info + SECTIONS.map(([t, fields]) => `<div class="card"><h2>${esc(t)}</h2><div class="set">${fields.map(field).join("")}</div></div>`).join("");
 }

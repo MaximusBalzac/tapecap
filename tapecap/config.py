@@ -58,6 +58,18 @@ DEFAULTS = {
     "upscale_gpu": "auto",           # "auto" or comma list of GPU numbers, e.g. "0,1"
     "upscale_binary": "",            # path to realesrgan-ncnn-vulkan ("" = search)
     "keep_standard_version": True,   # keep the non-upscaled copy too
+    # --- cloud upscaling (Google Colab / Google Cloud) --------------------
+    "cloud_upscale": "off",          # off | selected (Library button) | all (every new tape)
+    "cloud_upscale_backend": "colab",  # colab (Google Drive + notebook) | gcloud (Cloud Run L4 job)
+    "cloud_remote": "gdrive",        # rclone remote name (Drive for colab, GCS for gcloud)
+    "cloud_path": "TapeCap",         # folder on that remote (gcloud: <bucket>/TapeCap)
+    "cloud_budget_gb": 8,            # max GB waiting in the cloud at once (free Drive = 15 GB)
+    "cloud_model": "realesr-animevideov3",
+    "cloud_rclone": "",              # path to rclone ("" = search)
+    "gcloud_project": "",
+    "gcloud_region": "us-central1",
+    "gcloud_job": "tapecap-upscale",
+    "gcloud_key_file": "",           # service-account JSON (written by cloud/deploy_gcloud.sh)
     # --- notifications --------------------------------------------------
     "notify": "off",                 # off | hermes
     "notify_target": "telegram",
@@ -78,6 +90,9 @@ CHOICES = {
     "upscale_model": ["realesr-animevideov3", "realesrgan-x4plus", "realesrgan-x4plus-anime"],
     "notify": ["off", "hermes"],
     "date_order": ["MDY", "DMY"],
+    "cloud_upscale": ["off", "selected", "all"],
+    "cloud_upscale_backend": ["colab", "gcloud"],
+    "cloud_model": ["realesr-animevideov3", "realesr-general-x4v3"],
 }
 
 _lock = threading.Lock()
@@ -135,7 +150,7 @@ def validate(new):
     rng = {"start_seconds": (0.2, 30), "stop_blank_seconds": (3, 600), "min_keep_seconds": (0, 3600),
            "max_record_minutes": (0, 1000), "blank_tolerance": (4, 80), "blank_fraction": (0.5, 0.999),
            "record_quality": (14, 30), "loudness_target": (-30, -8), "output_height": (240, 1080),
-           "chapter_sensitivity": (3, 60), "date_scan_every": (1, 30), "process_threads": (1, 64), "web_port": (1024, 65535)}
+           "chapter_sensitivity": (3, 60), "date_scan_every": (1, 30), "cloud_budget_gb": (1, 10000), "process_threads": (1, 64), "web_port": (1024, 65535)}
     for k, (lo, hi) in rng.items():
         if not lo <= cfg[k] <= hi:
             errors[k] = f"must be between {lo} and {hi}"

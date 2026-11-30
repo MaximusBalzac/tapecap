@@ -104,6 +104,23 @@ The date reader takes about 1/6 of the tape's length on a Raspberry Pi 5.
 
 **Tip – Sony Digital8 / Hi8 / MiniDV:** these record the date and time of every shot invisibly. Press **DATA CODE** on the camcorder or its remote during playback and the date appears on the video output. TapeCap then reads it for every scene.
 
+## Cloud upscaling
+
+See [Upscaling → Google's cloud](upscaling.md#upscaling-in-googles-cloud-no-graphics-card-needed).
+
+| Setting | Default | Description |
+|---|---|---|
+| `cloud_upscale` | `off` | `off`, `selected` (☁️ button in the Library) or `all` (every new tape) |
+| `cloud_upscale_backend` | `colab` | `colab`: Google Drive + the notebook (you press Run). `gcloud`: Cloud Run L4 job, started automatically. |
+| `cloud_remote` | `gdrive` | rclone remote name (`rclone listremotes`) |
+| `cloud_path` | `TapeCap` | Folder on the remote. For `gcloud`, include the bucket: `<bucket>/TapeCap`. |
+| `cloud_budget_gb` | `8` | Most GB waiting in the cloud at once |
+| `cloud_model` | `realesr-animevideov3` | Or `realesr-general-x4v3`: more natural texture, slower |
+| `gcloud_project`, `gcloud_region`, `gcloud_job`, `gcloud_key_file` | | Printed by `cloud/deploy_gcloud.sh` |
+| `cloud_rclone` | *(empty)* | Path to rclone if it isn't on `PATH` |
+
+The upscale factor is the same `upscale_factor` used for local upscaling.
+
 ## Notifications
 
 | Setting | Default | Description |

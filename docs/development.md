@@ -13,11 +13,14 @@ tapecap/
 │   ├── capture.py          Capture thread: idle monitor, recorder, blank detection, finalise, recovery
 │   ├── processor.py        processing worker (separate process): pipeline, checkpoints, status
 │   ├── upscale.py          chunked Real-ESRGAN upscaling
+│   ├── cloud.py            cloud upscaling sync (rclone ↔ Google Drive / Cloud Storage, Cloud Run trigger)
 │   ├── datestamp.py        camcorder date-stamp OCR (RapidOCR), filmed-date naming, backfill CLI
 │   ├── notify.py           Hermes notifications
 │   ├── web.py              HTTP server + JSON API (stdlib http.server)
 │   ├── util.py             logging, ffprobe wrapper, PNG encoder, fstab/mount checks, JSON I/O
 │   └── static/index.html   the whole control panel (vanilla HTML/CSS/JS, no build step)
+├── colab/                TapeCap_Upscale.ipynb + tapecap_upscale.py (the cloud upscaler, Colab and Cloud Run)
+├── cloud/                Dockerfile + deploy_gcloud.sh (Google Cloud Run job)
 └── docs/
 ```
 

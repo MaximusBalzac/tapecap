@@ -20,7 +20,7 @@ import time
 
 import numpy as np
 
-from . import config, datestamp, devices
+from . import cloud, config, datestamp, devices
 from .notify import notify
 from .upscale import upscale
 from .util import fmt_minutes, log, probe, read_json, ts, write_json
@@ -420,7 +420,8 @@ def process(name, cfg):
 
     mins = (time.time() - t0) / 60
     mark_done(cfg, name, {"folder": dest, "title": fname, "done": time.strftime("%Y-%m-%d %H:%M"),
-                          "minutes": round(mins, 1), "upscaled": upscaled, "filmed": filmed})
+                          "minutes": round(mins, 1), "upscaled": upscaled, "filmed": filmed,
+                          **({"cloud": "queued"} if cfg["cloud_upscale"] == "all" and not upscaled else {})})
     log(f"Done in {mins:.1f} min -> {dest}")
     status.set(last={"tape": name, "done": time.strftime("%Y-%m-%d %H:%M"), "ok": True})
     notify(cfg, f"✅ Tape processed: {fname}\n"
@@ -486,6 +487,10 @@ def main():
                 notify(cfg, f"⚠️ Tape processing failed for {name}: {str(e)[:300]}")
         if queue:
             continue                            # look for the next tape straight away
+        try:
+            cloud.sync(cfg, notify, status=lambda **kw: status.set(**kw))
+        except Exception as e:
+            log(f"Cloud sync error: {e}")
         for _ in range(POLL):
             if not running:
                 break

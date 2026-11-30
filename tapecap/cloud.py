@@ -1,0 +1,259 @@
+"""Cloud upscaling: send finished tapes to a cloud GPU and bring the upscaled copies back.
+
+Two back-ends share one exchange folder layout  <remote>:<path>/{to_upscale,upscaled,work}/ :
+
+  colab   Google Drive. The user opens the TapeCap Colab notebook and presses Run
+          (free T4, or the faster L4/A100 with Colab Pro / Google AI Pro).
+  gcloud  A Google Cloud Storage bucket + a Cloud Run job with an NVIDIA L4 GPU.
+          Fully automatic: TapeCap starts the job itself after uploading.
+          Set it up with cloud/deploy_gcloud.sh.
+
+File transfer uses rclone (remote configured once by the user). The upscaler that
+runs in the cloud is colab/tapecap_upscale.py (same code for both back-ends).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+
+from . import config
+from .util import log, probe, read_json, write_json
+
+COLAB_URL = "https://colab.research.google.com/github/MaximusBalzac/tapecap/blob/main/colab/TapeCap_Upscale.ipynb"
+SYNC_EVERY = 600          # seconds between sync passes
+_last = {"t": 0}
+
+
+def rclone_path(cfg):
+    for p in (cfg.get("cloud_rclone"), shutil.which("rclone"),
+              os.path.join(config.APP_DIR, "tools", "rclone", "rclone")):
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def _rc(cfg, *args, timeout=3600):
+    rc = rclone_path(cfg)
+    if not rc:
+        raise RuntimeError("rclone is not installed")
+    r = subprocess.run([rc, *args], capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError(f"rclone {args[0]} failed: {r.stderr.strip()[-300:]}")
+    return r.stdout
+
+
+def base(cfg):
+    return f"{cfg['cloud_remote']}:{cfg['cloud_path'].strip('/')}"
+
+
+def check(cfg):
+    """(ok, message) – is the cloud remote usable?"""
+    if cfg.get("cloud_upscale", "off") == "off":
+        return False, "cloud upscaling is turned off"
+    if not rclone_path(cfg):
+        return False, "rclone is not installed (sudo apt install rclone)"
+    try:
+        remotes = _rc(cfg, "listremotes", timeout=30).split()
+    except Exception as e:
+        return False, str(e)
+    if f"{cfg['cloud_remote']}:" not in remotes:
+        return False, f"rclone remote '{cfg['cloud_remote']}' is not set up (run: rclone config)"
+    try:
+        _rc(cfg, "mkdir", f"{base(cfg)}/to_upscale", timeout=60)
+        _rc(cfg, "mkdir", f"{base(cfg)}/upscaled", timeout=60)
+    except Exception as e:
+        return False, f"cannot reach {base(cfg)}: {e}"
+    return True, f"connected to {base(cfg)}"
+
+
+def _ls(cfg, sub):
+    try:
+        return json.loads(_rc(cfg, "lsjson", f"{base(cfg)}/{sub}", "--files-only", timeout=120) or "[]")
+    except Exception:
+        return []
+
+
+def _state_path(cfg):
+    return os.path.join(cfg["library_dir"], ".processed.json")
+
+
+def queue(cfg, name):
+    """Mark a processed tape (original file name) for cloud upscaling."""
+    st = read_json(_state_path(cfg), {})
+    if name not in st:
+        return False
+    st[name]["cloud"] = "queued"
+    st[name].pop("cloud_error", None)
+    write_json(_state_path(cfg), st)
+    return True
+
+
+def cancel(cfg, name):
+    st = read_json(_state_path(cfg), {})
+    if name in st and st[name].get("cloud") in ("queued", "uploaded"):
+        if st[name].get("cloud") == "uploaded":
+            f = st[name].get("cloud_file")
+            for fn in (f, f[:-4] + ".json"):
+                try:
+                    _rc(cfg, "deletefile", f"{base(cfg)}/to_upscale/{fn}", timeout=120)
+                except Exception:
+                    pass
+        st[name].pop("cloud", None)
+        write_json(_state_path(cfg), st)
+    return True
+
+
+def _set(cfg, name, **kw):
+    st = read_json(_state_path(cfg), {})          # re-read: others may have written
+    if name in st:
+        st[name].update(kw)
+        write_json(_state_path(cfg), st)
+
+
+def _install_result(cfg, name, entry, remote_file, notify):
+    folder = entry["folder"]
+    stem = os.path.basename(folder)
+    lib = os.path.join(folder, stem + ".mp4")
+    tmp = os.path.join(cfg["work_dir"], "cloud", remote_file)
+    os.makedirs(os.path.dirname(tmp), exist_ok=True)
+    log(f"Cloud: downloading upscaled {remote_file}")
+    _rc(cfg, "copyto", f"{base(cfg)}/upscaled/{remote_file}", tmp, timeout=6 * 3600)
+    hd, sd = probe(tmp), probe(lib)
+    if abs(hd["duration"] - sd["duration"]) > 1.5 or hd["height"] <= sd["height"]:
+        os.remove(tmp)
+        raise RuntimeError(f"upscaled file looks wrong ({hd['width']}x{hd['height']}, "
+                           f"{hd['duration']:.0f}s vs {sd['duration']:.0f}s)")
+    factor = round(hd["height"] / sd["height"])
+    if cfg.get("keep_standard_version", True):
+        os.replace(lib, os.path.join(folder, stem + "_SD.mp4"))
+    shutil.move(tmp, lib)
+    info = os.path.join(folder, "info.txt")
+    if os.path.exists(info):
+        txt = open(info).read()
+        txt = re.sub(r"^Picture:.*$", f"Picture:   {hd['width']}x{hd['height']} (AI upscaled {factor}x in the cloud)",
+                     txt, flags=re.M)
+        open(info, "w").write(txt)
+    for sub, f in (("upscaled", remote_file), ("to_upscale", remote_file), ("to_upscale", remote_file[:-4] + ".json")):
+        try:
+            _rc(cfg, "deletefile", f"{base(cfg)}/{sub}/{f}", timeout=120)
+        except Exception:
+            pass
+    _set(cfg, name, cloud="done", upscaled=f"cloud {factor}x", cloud_done=time.strftime("%Y-%m-%d %H:%M"))
+    log(f"Cloud: installed upscaled {stem} ({hd['width']}x{hd['height']})")
+    notify(cfg, f"✨ Tape upscaled in the cloud: {stem}\n{hd['width']}x{hd['height']} (AI {factor}x)",
+           os.path.join(folder, "contact_sheet.jpg"))
+
+
+def sync(cfg, notify, status=None):
+    """One pass: download finished results, upload queued tapes within the budget,
+    start the Cloud Run job (gcloud back-end). Safe to call often; does work every SYNC_EVERY s."""
+    if cfg.get("cloud_upscale", "off") == "off" or not rclone_path(cfg):
+        return
+    if time.time() - _last["t"] < SYNC_EVERY:
+        return
+    _last["t"] = time.time()
+    st = read_json(_state_path(cfg), {})
+    active = {e.get("cloud_file"): n for n, e in st.items() if e.get("cloud") == "uploaded"}
+    if not active and not any(e.get("cloud") == "queued" for e in st.values()):
+        return
+    # 1) results
+    for f in _ls(cfg, "upscaled"):
+        name = active.get(f["Name"])
+        if name and not f["Name"].endswith(".part"):
+            try:
+                _install_result(cfg, name, st[name], f["Name"], notify)
+            except Exception as e:
+                log(f"Cloud: {f['Name']}: {e}")
+                _set(cfg, name, cloud="failed", cloud_error=str(e)[:300])
+    # 2) uploads, within the space budget
+    st = read_json(_state_path(cfg), {})
+    in_flight = sum(f.get("Size", 0) for f in _ls(cfg, "to_upscale") + _ls(cfg, "upscaled"))
+    budget = cfg["cloud_budget_gb"] * 1e9
+    uploaded = 0
+    for name, e in sorted(st.items()):
+        if e.get("cloud") != "queued":
+            continue
+        folder = e.get("folder", "")
+        stem = os.path.basename(folder)
+        src = os.path.join(folder, stem + ".mp4")
+        if not os.path.exists(src):
+            _set(cfg, name, cloud="failed", cloud_error="library file missing")
+            continue
+        size = os.path.getsize(src)
+        if in_flight + size > budget and in_flight > 0:
+            break                                   # wait until the cloud side has room
+        remote_file = stem + ".mp4"
+        log(f"Cloud: uploading {remote_file} ({size / 1e9:.1f} GB)")
+        if status:
+            status(cloud=f"uploading {remote_file}")
+        job = os.path.join(cfg["work_dir"], "cloud", stem + ".json")
+        os.makedirs(os.path.dirname(job), exist_ok=True)
+        with open(job, "w") as fh:
+            json.dump({"factor": cfg["upscale_factor"], "model": cfg.get("cloud_model", "realesr-animevideov3"),
+                       "name": name}, fh)
+        try:
+            _rc(cfg, "copyto", job, f"{base(cfg)}/to_upscale/{stem}.json", timeout=300)
+            _rc(cfg, "copyto", src, f"{base(cfg)}/to_upscale/{remote_file}", timeout=12 * 3600)
+        except Exception as ex:
+            log(f"Cloud: upload failed: {ex}")
+            break
+        _set(cfg, name, cloud="uploaded", cloud_file=remote_file, cloud_sent=time.strftime("%Y-%m-%d %H:%M"))
+        in_flight += size
+        uploaded += 1
+    if status:
+        status(cloud=None)
+    st = read_json(_state_path(cfg), {})
+    waiting = [e for e in st.values() if e.get("cloud") == "uploaded"]
+    if not waiting:
+        return
+    if cfg["cloud_upscale_backend"] == "gcloud":
+        try:
+            gcloud_run_job(cfg)
+        except Exception as ex:
+            log(f"Cloud: could not start the Cloud Run job: {ex}")
+    elif uploaded:
+        notify(cfg, f"☁️ {len(waiting)} tape(s) are in Google Drive ready to upscale.\n"
+                    f"Open the TapeCap Colab notebook and press Run all:\n{COLAB_URL}")
+
+
+# ------------------------------------------------------- Google Cloud Run --
+def _gcloud_token(cfg):
+    from google.auth.transport.requests import Request
+    from google.oauth2 import service_account
+    creds = service_account.Credentials.from_service_account_file(
+        cfg["gcloud_key_file"], scopes=["https://www.googleapis.com/auth/cloud-platform"])
+    creds.refresh(Request())
+    return creds.token
+
+
+def _gcloud_api(cfg, method, path):
+    import urllib.request
+    req = urllib.request.Request(f"https://run.googleapis.com/v2/{path}", method=method,
+                                 headers={"Authorization": f"Bearer {_gcloud_token(cfg)}",
+                                          "Content-Type": "application/json"},
+                                 data=b"{}" if method == "POST" else None)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def gcloud_run_job(cfg):
+    """Start the Cloud Run job unless an execution is already running."""
+    job = f"projects/{cfg['gcloud_project']}/locations/{cfg['gcloud_region']}/jobs/{cfg['gcloud_job']}"
+    info = _gcloud_api(cfg, "GET", job)
+    latest = info.get("latestCreatedExecution") or {}
+    if latest and not latest.get("completionTime"):
+        return False                              # already running; it will pick up the new tapes
+    _gcloud_api(cfg, "POST", job + ":run")
+    log("Cloud: started Cloud Run job", cfg["gcloud_job"])
+    return True
+
+
+def summary(cfg):
+    st = read_json(_state_path(cfg), {})
+    c = {}
+    for e in st.values():
+        if e.get("cloud"):
+            c[e["cloud"]] = c.get(e["cloud"], 0) + 1
+    return c

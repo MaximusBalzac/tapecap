@@ -3,8 +3,8 @@
 Two back-ends share one exchange folder layout  <remote>:<path>/{to_upscale,upscaled,work}/ :
 
   colab   Google Drive. The user opens the TapeCap Colab notebook and presses Run
-          (free T4, or the faster L4/A100 with Colab Pro / Google AI Pro).
-  gcloud  A Google Cloud Storage bucket + a Cloud Run job with an NVIDIA L4 GPU.
+          on the free T4 GPU (no cost).
+  gcloud  (PAID) A Google Cloud Storage bucket + a Cloud Run job with an NVIDIA L4 GPU.
           Fully automatic: TapeCap starts the job itself after uploading.
           Set it up with cloud/deploy_gcloud.sh.
 
@@ -249,7 +249,7 @@ def sync(cfg, notify, status=None):
             log(f"Cloud: could not start the Cloud Run job: {ex}")
     elif uploaded:
         notify(cfg, f"☁️ {len(waiting)} tape(s) are in Google Drive ready to upscale.\n"
-                    f"Open the TapeCap Colab notebook and press Run all:\n{COLAB_URL}")
+                    f"Open the TapeCap Colab notebook, choose the free T4 GPU and press Run all:\n{COLAB_URL}")
 
 
 def remote_progress(cfg, status=None):

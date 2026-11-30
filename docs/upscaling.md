@@ -70,7 +70,7 @@ Uploads go to *your* Google storage, and the cloud copies are deleted after down
 
 TapeCap moves files with **rclone**, which `install.sh` installs. You connect it to Google once.
 
-### Option A – Google Colab (free, or faster with Colab Pro / Google AI Pro)
+### Option A – Google Colab (free)
 
 You open a notebook and press **Run**. TapeCap does everything else.
 
@@ -87,14 +87,14 @@ You open a notebook and press **Run**. TapeCap does everything else.
    Press **☁️ Test cloud connection**.
 3. Press **☁️ Upscale in the cloud** on a tape. TapeCap uploads it to *Google Drive → TapeCap/to_upscale* and messages you with the notebook link.
 4. Open **[the TapeCap Colab notebook](https://colab.research.google.com/github/MaximusBalzac/tapecap/blob/main/colab/TapeCap_Upscale.ipynb)**.
-   - Choose *Runtime → Change runtime type* → **L4 GPU** (Colab Pro / Google AI Pro; best value) or **T4 GPU** (free).
+   - Choose *Runtime → Change runtime type* → **T4 GPU**. T4 is the free GPU. L4, A100, H100 and G4 use paid compute units: avoid them if you want it free.
    - Not TPU, not CPU, and High-RAM isn't needed.
    - Then *Runtime → Run all*.
 5. Leave the tab open until it says **All done**. If the session ends, *Run all* again: it continues from the last finished minute. TapeCap checks Drive every 10 minutes, downloads results and sends "✨ Tape upscaled".
 
 Free Google Drive has 15 GB. TapeCap keeps at most `cloud_budget_gb` (8 GB) waiting in the cloud and sends more as space frees up.
 
-### Option B – Google Cloud Run (fully automatic, pay per use)
+### Option B – Google Cloud Run (fully automatic, **paid**)
 
 No notebook to open: TapeCap starts a Cloud Run job with an **NVIDIA L4** GPU itself after uploading, and the job stops when the queue is empty. Expect roughly **$1 per hour of tape** (L4 GPU + CPU time on Cloud Run, plus a little storage), billed per second. Prices change; check the Cloud Run pricing page.
 

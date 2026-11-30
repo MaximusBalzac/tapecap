@@ -132,7 +132,7 @@ async function refresh(){
           <div class="bar"><i style="width:${r.pct||0}%"></i></div>
           <div class="small mute">${(r.pct||0).toFixed(0)}%${r.eta_min != null ? " · about " + r.eta_min + " min left" : ""}${r.fps ? " · " + r.fps + " frames/s" : ""} · updated ${Math.round(age)} min ago${age > 15 ? " – the Colab session may have stopped; open it and Run all again" : ""}</div>`;
       } else {
-        h += `<p>☁️ ${c.waiting.length} tape(s) are in Google ${c.backend === "gcloud" ? "Cloud – the upscaler is starting" : `Drive, ready to upscale. <a href="${c.colab_url}" target="_blank"><b>Open the Colab notebook</b></a>, choose an L4 (or T4) GPU and press <i>Run all</i>.`}</p>`;
+        h += `<p>☁️ ${c.waiting.length} tape(s) are in Google ${c.backend === "gcloud" ? "Cloud – the upscaler is starting" : `Drive, ready to upscale. <a href="${c.colab_url}" target="_blank"><b>Open the Colab notebook</b></a>, choose the free <b>T4 GPU</b> and press <i>Run all</i>.`}</p>`;
       }
       h += `<div class="small mute">In the cloud: ${c.waiting.map(esc).join(", ")}</div>`;
     }
@@ -263,7 +263,7 @@ const SECTIONS = [
  ]],
  ["Cloud upscaling (Google)", [
   ["cloud_upscale","Cloud upscaling","select","off · selected = only tapes you pick in the Library (☁️ button) · all = every new tape. Uploads go to YOUR Google storage and are deleted afterwards."],
-  ["cloud_upscale_backend","Where","select","colab = Google Drive + the TapeCap Colab notebook (free T4; L4 with Colab Pro / Google AI Pro) – you press Run. gcloud = Google Cloud Run L4 job, fully automatic, pay per use (set up with cloud/deploy_gcloud.sh)."],
+  ["cloud_upscale_backend","Where","select","colab = Google Drive + the TapeCap Colab notebook on the free T4 GPU – you press Run (free). gcloud = Google Cloud Run L4 job, fully automatic but PAID per use (needs billing; set up with cloud/deploy_gcloud.sh)."],
   ["cloud_remote","rclone remote","text","Name of the rclone remote: your Google Drive (colab) or Cloud Storage (gcloud). Set it up once with: rclone config"],
   ["cloud_path","Cloud folder","text","Folder on that remote. colab: TapeCap  ·  gcloud: <bucket>/TapeCap"],
   ["cloud_budget_gb","Max GB in the cloud at once","number","Free Google Drive has 15 GB – keep this below that."],

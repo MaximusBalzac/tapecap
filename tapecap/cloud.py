@@ -44,17 +44,35 @@ def _rc(cfg, *args, timeout=3600):
     return r.stdout
 
 
+_UNITS = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4,
+          "KB": 1e3, "MB": 1e6, "GB": 1e9, "kB": 1e3}
+
+
+def _bytes(num, unit):
+    return float(num) * _UNITS.get(unit, 1)
+
+
 def _transfer(cfg, src, dst, label, status, timeout):
-    """rclone copyto with live percentage reported through status(cloud={...})."""
+    """rclone copyto with steady progress: MB done / total, average speed since start, time left
+    from that average (rclone's own speed/ETA swing wildly with Google Drive's bursty uploads)."""
     rc = rclone_path(cfg)
-    p = subprocess.Popen([rc, "copyto", src, dst, "--stats", "3s", "--stats-one-line", "-v"],
+    p = subprocess.Popen([rc, "copyto", src, dst, "--stats", "5s", "--stats-one-line", "-v"],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    t0, tail = time.time(), []
+    t0, tail, best = time.time(), [], 0.0
     for line in p.stdout:
         tail = (tail + [line])[-5:]
-        m = re.search(r"(\d+)%.*?([\d.]+\s*\w?i?B/s)(?:.*?ETA\s*([\dhms-]+))?", line)
+        m = re.search(r"([\d.]+)\s*([KMGT]?i?B)\s*/\s*([\d.]+)\s*([KMGT]?i?B),\s*(\d+)%", line)
         if m and status:
-            status(cloud={**label, "pct": int(m.group(1)), "speed": m.group(2), "eta": m.group(3)})
+            done, total = _bytes(m.group(1), m.group(2)), _bytes(m.group(3), m.group(4))
+            best = max(best, done)                 # never show progress going backwards
+            el = max(1.0, time.time() - t0)
+            avg = best / el
+            left = (total - best) / avg if avg > 0 else None
+            status(cloud={**label, "pct": int(100 * best / total) if total else 0,
+                          "done_mb": round(best / 1e6), "total_mb": round(total / 1e6),
+                          "speed": f"{avg / 1e6:.1f} MB/s",
+                          "eta": (f"{left / 60:.0f} min" if left and left >= 90 else f"{left:.0f} s") if left else None,
+                          "elapsed_min": round(el / 60)})
         if time.time() - t0 > timeout:
             p.kill()
     if p.wait() != 0:

@@ -123,7 +123,7 @@ async function refresh(){
     let h = "";
     const tr = c.transfer;
     if (tr && tr.action) h += `<b>${tr.action === "uploading" ? "⬆️ Uploading" : "⬇️ Downloading"} ${esc(tr.tape)}</b>
-        <div class="bar"><i style="width:${tr.pct||0}%"></i></div><div class="small mute">${tr.pct||0}% · ${esc(tr.speed||"")}${tr.eta && tr.eta !== "-" ? " · " + esc(tr.eta) + " left" : ""}</div>`;
+        <div class="bar"><i style="width:${tr.pct||0}%"></i></div><div class="small mute">${tr.pct||0}%${tr.total_mb ? ` · ${tr.done_mb} of ${tr.total_mb} MB` : ""} · average ${esc(tr.speed||"")}${tr.eta ? " · about " + esc(tr.eta) + " left" : ""}${tr.elapsed_min ? ` · running ${tr.elapsed_min} min` : ""}</div>`;
     const r = c.remote || {};
     if (c.waiting && c.waiting.length){
       if (r.state === "upscaling" && r.tape){

@@ -127,12 +127,13 @@ async function loadLibrary(){
   $("#libEmpty").hidden = items.length > 0;
   $("#tapes").innerHTML = items.map(t => {
     const base = "/files/lib/" + encodeURIComponent(t.folder || "") + "/";
-    const mp4 = t.files.includes(t.name + ".mp4") ? base + encodeURIComponent(t.name + ".mp4") : (t.original ? "/files/orig/" + encodeURIComponent(t.original) : null);
+    const mp4 = t.files.includes(t.name + ".mp4") ? base + encodeURIComponent(t.name + ".mp4") : (t.original_path ? "/files/orig/" + t.original_path.split("/").map(encodeURIComponent).join("/") : null);
     const srt = t.files.includes(t.name + ".srt") ? base + encodeURIComponent(t.name + ".srt") : "";
     const img = t.files.includes("contact_sheet.jpg") ? base + "contact_sheet.jpg" : "";
     return `<div class="tape">
       ${img ? `<img src="${img}" onclick="play('${mp4}','${srt}')" title="Play">` : `<div class="mute small" style="aspect-ratio:4/3;display:grid;place-items:center;background:var(--bg);border-radius:8px">${t.status === "done" ? "no preview" : t.status}</div>`}
-      <h3>${esc(t.name)}</h3>
+      <h3>${t.filmed && t.filmed.length ? "📅 " + esc(fmtDates(t.filmed)) : esc(t.name)}</h3>
+      ${t.filmed && t.filmed.length ? `<div class="small mute">${esc(t.original || t.name)}</div>` : ""}
       <span class="tag ${t.status}">${t.status}</span> <span class="small mute">${esc(t.length)} ${t.picture ? "· "+esc(t.picture) : ""} ${t.size ? "· "+gb(t.size) : ""}</span>
       ${t.error ? `<div class="small" style="color:var(--rec)">${esc(t.error).slice(0,200)}</div>` : ""}
       <div class="acts">
@@ -142,6 +143,10 @@ async function loadLibrary(){
         ${t.original && t.status !== "processing" ? `<button class="b" onclick="reprocess('${esc(t.original)}')">${t.status === "failed" ? "Retry" : "Re-process"}</button>` : ""}
       </div></div>`;
   }).join("");
+}
+function fmtDates(ds){
+  const f = d => new Date(d + "T12:00:00").toLocaleDateString(undefined, {year:"numeric", month:"short", day:"numeric"});
+  const u = [...new Set(ds)].sort(); return u.length > 1 ? f(u[0]) + " – " + f(u[u.length-1]) : f(u[0]);
 }
 function play(src, srt){
   const v = $("#video"); v.innerHTML = ""; v.src = src;
@@ -205,6 +210,12 @@ const SECTIONS = [
   ["chapters","Add chapters","bool","At camera stop/start points."],
   ["chapter_sensitivity","Chapter sensitivity","number","Lower = more chapters."],
   ["contact_sheet","Make contact sheet","bool",""],
+ ]],
+ ["Filmed date", [
+  ["date_scan","Read the camcorder's date stamp","bool","Looks for a date burned into the picture (e.g. 3.16.90, or Sony's DATA CODE) anywhere in the tape."],
+  ["name_by_filmed_date","Name tapes by the filmed date","bool","e.g. 1990-03-16_VHS_2026-11-30_00-33-21. Tapes without a stamp keep the capture name."],
+  ["date_order","Number dates are written","select","MDY = US (3.16.90 is March 16). DMY = Europe (16.3.90)."],
+  ["date_scan_every","Check a frame every (s)","number","Smaller = finds very short stamps, but slower."],
  ]],
  ["Notifications", [
   ["notify","Phone messages","select","“hermes” sends Telegram messages through Hermes Agent."],

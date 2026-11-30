@@ -91,6 +91,19 @@ See **[Upscaling](upscaling.md)** for a full explanation.
 | `chapter_sensitivity` | `15` | Scene-change score needed for a chapter (3–60). Lower gives more chapters. |
 | `contact_sheet` | `true` | Thumbnail grid (`contact_sheet.jpg`), one image per chapter, 8–16 images. |
 
+## Filmed date
+
+| Setting | Default | Description |
+|---|---|---|
+| `date_scan` | `true` | Reads the date the camcorder burned into the picture, from the **original** recording (stabilization can push a corner stamp off the edge). Uses RapidOCR, a small neural text reader that handles blurry video text far better than Tesseract. |
+| `name_by_filmed_date` | `true` | Names the library folder and files `<filmed date>_<capture name>`, e.g. `1990-03-16_VHS_2026-11-30_00-33-21`. If a tape spans several dates: `1990-03-16_to_1990-07-04_…`. Tapes without a stamp keep the capture name. |
+| `date_order` | `MDY` | How to read all-number dates: `MDY` (US: `3.16.90` = March 16) or `DMY` (Europe: `16.3.90`). Impossible readings (month 16) are swapped automatically. Dates with month names (`MAR 11 2006`) are never ambiguous. |
+| `date_scan_every` | `3` | Seconds between checked frames. A date is accepted only when it's read in **at least 2 frames**, which filters out calendars, signs and licence plates. Use 1–2 if your camcorder only flashes the date for a few seconds. |
+
+The date reader takes about 1/6 of the tape's length on a Raspberry Pi 5.
+
+**Tip – Sony Digital8 / Hi8 / MiniDV:** these record the date and time of every shot invisibly. Press **DATA CODE** on the camcorder or its remote during playback and the date appears on the video output. TapeCap then reads it for every scene.
+
 ## Notifications
 
 | Setting | Default | Description |

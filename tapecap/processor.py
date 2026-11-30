@@ -20,7 +20,7 @@ import time
 
 import numpy as np
 
-from . import config, devices
+from . import config, datestamp, devices
 from .notify import notify
 from .upscale import upscale
 from .util import fmt_minutes, log, probe, read_json, ts, write_json
@@ -36,7 +36,8 @@ LONG_GAP, FILL_EVERY, MIN_CHAPTER = 600, 300, 30
 # settings that change the output; if they differ from an interrupted run, start over
 OUTPUT_KEYS = ("crop_edges", "aspect", "output_height", "stabilize", "sharpen", "rumble_filter",
                "hiss_reduction", "normalize_audio", "loudness_target", "transcribe", "whisper_model",
-               "language", "chapters", "chapter_sensitivity", "upscale", "upscale_factor", "upscale_model")
+               "language", "chapters", "chapter_sensitivity", "upscale", "upscale_factor", "upscale_model",
+               "date_scan", "name_by_filmed_date", "date_order")
 
 running = True
 current = None
@@ -214,15 +215,22 @@ def write_srt(segs, path):
             f.write(f"{i}\n{ts(a, True)} --> {ts(b, True)}\n{t}\n\n")
 
 
-def write_ffmeta(path, title, chapters, dur):
+def write_ffmeta(path, title, chapters, dur, filmed=None):
     def esc(s):
         return re.sub(r"([=;#\\\n])", r"\\\1", s)
     with open(path, "w") as f:
         f.write(f";FFMETADATA1\ntitle={esc(title)}\n")
+        if filmed:
+            first = sorted(d["date"] for d in filmed)[0]
+            f.write(f"date={first}\ncreation_time={first}T{(filmed[0].get('time') or '00:00')}:00\n")
         bounds = chapters + [dur]
         for i in range(len(chapters)):
+            label = f"Scene {i + 1} ({ts(bounds[i])})"
+            day = datestamp.date_at(filmed, bounds[i]) if filmed else None
+            if day and len({d["date"] for d in filmed}) > 1:
+                label += f" – {datestamp.pretty(day)}"
             f.write(f"\n[CHAPTER]\nTIMEBASE=1/1000\nSTART={int(bounds[i] * 1000)}\n"
-                    f"END={int(bounds[i + 1] * 1000)}\ntitle=Scene {i + 1} ({ts(bounds[i])})\n")
+                    f"END={int(bounds[i + 1] * 1000)}\ntitle={esc(label)}\n")
 
 
 def contact_sheet(src, chapters, dur, out, work, crop):
@@ -282,6 +290,16 @@ def state_path(cfg):
     return os.path.join(cfg["library_dir"], ".processed.json")
 
 
+def find_original(cfg, name):
+    top = os.path.join(cfg["originals_dir"], name)
+    if os.path.exists(top):
+        return top
+    for root, _, files in os.walk(cfg["originals_dir"]):
+        if name in files:
+            return os.path.join(root, name)
+    return top
+
+
 def mark_done(cfg, name, entry):
     st = read_json(state_path(cfg), {})        # re-read: the panel may have edited it
     st[name] = entry
@@ -290,7 +308,7 @@ def mark_done(cfg, name, entry):
 
 def process(name, cfg):
     global STEPS
-    src = os.path.join(cfg["originals_dir"], name)
+    src = find_original(cfg, name)
     stem = name[:-4]
     work = os.path.join(cfg["work_dir"], "process", stem)
     snapshot = {k: cfg[k] for k in OUTPUT_KEYS}
@@ -307,12 +325,27 @@ def process(name, cfg):
     info = probe(src)
     dur = info["duration"]
     gpu_ids, why = devices.upscale_plan(cfg)
-    STEPS = [("Checking picture edges", 1), ("Finding chapters", 4), ("Transcribing speech", 25 if cfg["transcribe"] else 0),
+    do_dates = cfg["date_scan"] and datestamp.available()
+    STEPS = [("Reading date stamp", 12 if do_dates else 0), ("Checking picture edges", 1), ("Finding chapters", 4), ("Transcribing speech", 25 if cfg["transcribe"] else 0),
              ("Making contact sheet", 1), ("Measuring camera shake", 15 if cfg["stabilize"] != "off" else 0),
              ("Stabilizing + cleaning sound", 30), ("Upscaling (AI)", 200 if gpu_ids else 0), ("Saving", 1)]
     status.set(state="working", tape=name, started=time.strftime("%Y-%m-%d %H:%M:%S"),
                upscale=("GPU " + ",".join(map(str, gpu_ids))) if gpu_ids else why)
     log(f"Processing {name} ({fmt_minutes(dur)}); upscale: {gpu_ids or why}")
+
+    step("Reading date stamp")
+    if "filmed" not in cache:
+        cache["filmed"] = (datestamp.scan(src, cfg["date_scan_every"], cfg["date_order"],
+                                          progress=lambda p: step("Reading date stamp", p),
+                                          stop=lambda: not running, duration=dur)["dates"]
+                           if do_dates else [])
+        if not running:
+            raise InterruptedError
+        save_cache()
+    filmed = cache["filmed"]
+    label = datestamp.filmed_label(filmed)
+    fname = f"{label}_{stem}" if label and cfg["name_by_filmed_date"] else stem
+    log(f"  filmed: {label or 'no date stamp found'}")
 
     step("Checking picture edges")
     if "crop" not in cache:
@@ -332,7 +365,7 @@ def process(name, cfg):
     srt = os.path.join(work, stem + ".srt")
     write_srt(segs, srt)
     meta = os.path.join(work, "meta.txt")
-    write_ffmeta(meta, stem, chapters, dur)
+    write_ffmeta(meta, fname, chapters, dur, filmed)
     step("Making contact sheet")
     sheet = os.path.join(work, "contact_sheet.jpg")
     if cfg["contact_sheet"] and not os.path.exists(sheet):
@@ -354,14 +387,14 @@ def process(name, cfg):
 
     step("Saving")
     with open(os.path.join(work, "transcript.txt"), "w") as f:
-        f.write(f"{stem}\n\n")
+        f.write(f"{fname}\n\n")
         f.writelines(f"[{ts(a)}] {t}\n" for a, _, t in segs)
         if not segs:
             f.write("(no speech detected)\n" if cfg["transcribe"] else "(transcription turned off)\n")
     out_info = probe(final)
     m = re.search(r"(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})", stem)
     with open(os.path.join(work, "info.txt"), "w") as f:
-        f.write(f"Name:      {stem}\nLength:    {ts(dur)}\n"
+        f.write(f"Name:      {fname}\n{datestamp.filmed_line(filmed)}Length:    {ts(dur)}\n"
                 f"Digitized: {m.group(1) + ' ' + m.group(2) + ':' + m.group(3) if m else '?'} "
                 f"(capture date, not the date it was filmed)\n"
                 f"Source:    {src}\nPicture:   {out_info['width']}x{out_info['height']}"
@@ -369,22 +402,30 @@ def process(name, cfg):
                 f"Speech:    {len(segs)} segments\n\nChapters:\n")
         f.writelines(f"  {i:2d}. {ts(c)}\n" for i, c in enumerate(chapters, 1))
 
-    dest = os.path.join(cfg["library_dir"], stem)
+    dest = os.path.join(cfg["library_dir"], fname)
     os.makedirs(dest, exist_ok=True)
-    shutil.move(final, os.path.join(dest, stem + ".mp4"))
+    shutil.move(final, os.path.join(dest, fname + ".mp4"))
     if upscaled and cfg["keep_standard_version"]:
-        shutil.move(std, os.path.join(dest, stem + "_SD.mp4"))
-    for f in (stem + ".srt", "transcript.txt", "contact_sheet.jpg", "info.txt"):
+        shutil.move(std, os.path.join(dest, fname + "_SD.mp4"))
+    shutil.move(srt, os.path.join(dest, fname + ".srt"))
+    for f in ("transcript.txt", "contact_sheet.jpg", "info.txt"):
         if os.path.exists(os.path.join(work, f)):
             shutil.move(os.path.join(work, f), os.path.join(dest, f))
     shutil.rmtree(work, ignore_errors=True)
+    # re-processed under a different name: remove the old library folder
+    old = read_json(state_path(cfg), {}).get(name, {}).get("folder")
+    if old and os.path.realpath(old) != os.path.realpath(dest) and os.path.isdir(old) \
+            and os.path.realpath(old).startswith(os.path.realpath(cfg["library_dir"]) + os.sep):
+        shutil.rmtree(old, ignore_errors=True)
 
     mins = (time.time() - t0) / 60
-    mark_done(cfg, name, {"folder": dest, "title": stem, "done": time.strftime("%Y-%m-%d %H:%M"),
-                          "minutes": round(mins, 1), "upscaled": upscaled})
+    mark_done(cfg, name, {"folder": dest, "title": fname, "done": time.strftime("%Y-%m-%d %H:%M"),
+                          "minutes": round(mins, 1), "upscaled": upscaled, "filmed": filmed})
     log(f"Done in {mins:.1f} min -> {dest}")
     status.set(last={"tape": name, "done": time.strftime("%Y-%m-%d %H:%M"), "ok": True})
-    notify(cfg, f"✅ Tape processed: {stem}\n{fmt_minutes(dur)} · {len(chapters)} chapters · "
+    notify(cfg, f"✅ Tape processed: {fname}\n"
+                f"{'📅 Filmed ' + ', '.join(datestamp.pretty(d['date']) for d in filmed) + chr(10) if filmed else ''}"
+                f"{fmt_minutes(dur)} · {len(chapters)} chapters · "
                 f"{'transcript + subtitles' if segs else 'no speech found'}"
                 f"{' · AI upscaled' if upscaled else ''}\n\n📁 {dest}",
            os.path.join(dest, "contact_sheet.jpg"), wait=True)
@@ -394,11 +435,11 @@ def pending(cfg):
     done = read_json(state_path(cfg), {})
     failed = read_json(FAILED, {})
     pat = re.compile(rf"{re.escape(cfg['name_prefix'])}_\d{{4}}-\d{{2}}-\d{{2}}_\d{{2}}-\d{{2}}-\d{{2}}(_recovered)?\.mp4")
-    try:
-        names = sorted(os.listdir(cfg["originals_dir"]))
-    except OSError:
-        return []
-    return [n for n in names if pat.fullmatch(n) and n not in done and n not in failed]
+    names = set()
+    for root, dirs, files in os.walk(cfg["originals_dir"]):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        names.update(f for f in files if pat.fullmatch(f))
+    return sorted(n for n in names if n not in done and n not in failed)
 
 
 def main():

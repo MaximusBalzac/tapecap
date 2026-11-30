@@ -46,6 +46,11 @@ DEFAULTS = {
     "chapters": True,
     "chapter_sensitivity": 15,       # scene-cut threshold (lower = more chapters)
     "contact_sheet": True,
+    # --- filmed date (camcorder date stamp) -----------------------------
+    "date_scan": True,               # read the on-screen date stamp (RapidOCR)
+    "name_by_filmed_date": True,     # library name = <filmed date>_<capture name>
+    "date_order": "MDY",             # how to read 3.16.90 / 16.3.90: MDY (US) | DMY
+    "date_scan_every": 3,            # seconds between sampled frames
     # --- upscaling (Real-ESRGAN ncnn-vulkan, needs a Vulkan GPU) -------
     "upscale": "auto",               # off | auto (only with a dedicated GPU) | on
     "upscale_factor": 2,             # 2 | 3 | 4
@@ -72,6 +77,7 @@ CHOICES = {
     "upscale_factor": [2, 3, 4],
     "upscale_model": ["realesr-animevideov3", "realesrgan-x4plus", "realesrgan-x4plus-anime"],
     "notify": ["off", "hermes"],
+    "date_order": ["MDY", "DMY"],
 }
 
 _lock = threading.Lock()
@@ -129,7 +135,7 @@ def validate(new):
     rng = {"start_seconds": (0.2, 30), "stop_blank_seconds": (3, 600), "min_keep_seconds": (0, 3600),
            "max_record_minutes": (0, 1000), "blank_tolerance": (4, 80), "blank_fraction": (0.5, 0.999),
            "record_quality": (14, 30), "loudness_target": (-30, -8), "output_height": (240, 1080),
-           "chapter_sensitivity": (3, 60), "process_threads": (1, 64), "web_port": (1024, 65535)}
+           "chapter_sensitivity": (3, 60), "date_scan_every": (1, 30), "process_threads": (1, 64), "web_port": (1024, 65535)}
     for k, (lo, hi) in rng.items():
         if not lo <= cfg[k] <= hi:
             errors[k] = f"must be between {lo} and {hi}"

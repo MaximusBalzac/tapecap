@@ -61,10 +61,11 @@ If the service stops mid-recording (restart, crash or power cut), the `.mkv` sta
 
 ## Processing pipeline
 
-For each new `PREFIX_YYYY-MM-DD_HH-MM-SS[_recovered].mp4` in the originals folder that isn't listed in `library/.processed.json` or in the failure list, oldest first:
+For each new `PREFIX_YYYY-MM-DD_HH-MM-SS[_recovered].mp4` in the originals folder (including sub-folders) that isn't listed in `library/.processed.json` or in the failure list, oldest first:
 
 | # | Step | How |
 |---|---|---|
+| 0 | **Filmed date** | A frame every 3 s of the *original* is read with RapidOCR (ONNX, CPU). Text is parsed for dates (`3.16.90`, `16/03/1990`, `1990-03-16`, `MAR 11 2006`, `11 MAR 06`…). Look-alike letters in number groups are corrected (S→5, O→0…). Only dates seen in ≥2 frames, from 1970 to today, are kept. The result names the library entry and is written to `info.txt`, the MP4 `date`/`creation_time` tags, and to chapter titles when a tape spans several dates. |
 | 1 | **Edge detection** | ffmpeg `cropdetect` on 60 s from the middle of the tape. Each side is clamped to 16 px, so a dark scene can't make it cut into the picture. |
 | 2 | **Chapters** | `scdet` scene-change scores on a 180×120 copy. Cuts scoring ≥ `chapter_sensitivity` and at least 30 s apart become chapters; none are placed in the last 15 s. Shots longer than 10 minutes get an extra chapter every 5 minutes. |
 | 3 | **Transcription** | Audio is decoded at 16 kHz mono after rumble and hiss filtering, and passed to **faster-whisper** (int8, CPU) with voice-activity detection. Segments that look like hallucinations or background mumble are dropped: `no_speech_prob ≥ 0.6`, `avg_logprob ≤ −1`, or `compression_ratio ≥ 2.4`. |

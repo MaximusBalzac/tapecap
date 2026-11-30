@@ -110,7 +110,16 @@ Below that, every option is grouped by topic. See **[Configuration](configuratio
     info.txt                           length, capture date, picture size, chapter list
 ```
 
-File names are `<prefix>_<date>_<time>` of when the recording **started**, which is the capture date, not the date the tape was filmed.
+File names are `<prefix>_<date>_<time>` of when the recording **started**, which is the capture date. When the camcorder's **date stamp** is visible anywhere on the tape, the library entry is renamed to start with the filmed date, e.g. `1990-03-16_VHS_2026-11-30_00-33-21/`, and the Library page shows "📅 Mar 16, 1990". See [Configuration → Filmed date](configuration.md#filmed-date).
+
+### Tapes processed before date reading existed
+
+```bash
+cd tapecap
+venv/bin/python -m tapecap.datestamp --backfill --dry-run   # just report
+venv/bin/python -m tapecap.datestamp --backfill             # rename library folders
+```
+It scans the original of every processed tape that hasn't been checked yet. It's safe to stop and run again, and safe while recording, because it runs at low priority. Check a single file with `venv/bin/python -m tapecap.datestamp /path/to/original.mp4`.
 
 TapeCap tracks finished tapes by the original's file name. Renaming a library folder won't cause re-processing, but the Library page will then list the renamed folder and the original as two separate entries. If you want your own names, copy the finished files somewhere else (a Plex/Jellyfin library, for example) and rename them there.
 

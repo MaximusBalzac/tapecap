@@ -57,48 +57,69 @@ def drives():
     return out
 
 
+def originals_index(cfg):
+    """file name -> path relative to the originals folder (originals may be in sub-folders)."""
+    idx = {}
+    for root, dirs, files in os.walk(cfg["originals_dir"]):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            if f.endswith(".mp4") and f not in idx:
+                idx[f] = os.path.relpath(os.path.join(root, f), cfg["originals_dir"])
+    return idx
+
+
 def library(cfg):
     done = read_json(state_path(cfg), {})
     failed = read_json(FAILED, {})
     proc = read_json(STATUS, {})
-    items = {}
+    origs = originals_index(cfg)
+    by_folder = {os.path.basename(e.get("folder", "")): n for n, e in done.items() if e.get("folder")}
+    items = []
+    listed = set()
     try:
-        for d in sorted(os.listdir(cfg["library_dir"])):
-            p = os.path.join(cfg["library_dir"], d)
-            if not os.path.isdir(p) or d.startswith("."):
-                continue
-            files = sorted(os.listdir(p))
-            info = ""
-            try:
-                with open(os.path.join(p, "info.txt")) as f:
-                    info = f.read()
-            except OSError:
-                pass
-            length = re.search(r"Length:\s+(\S+)", info)
-            pic = re.search(r"Picture:\s+(.+)", info)
-            items[d] = {"name": d, "status": "done", "folder": d, "files": files,
-                        "length": length.group(1) if length else "",
-                        "picture": pic.group(1).strip() if pic else "",
-                        "size": sum(os.path.getsize(os.path.join(p, f)) for f in files)}
+        folders = sorted(os.listdir(cfg["library_dir"]))
     except OSError:
-        pass
-    try:
-        originals = sorted(f for f in os.listdir(cfg["originals_dir"]) if f.endswith(".mp4"))
-    except OSError:
-        originals = []
-    for f in originals:
-        stem = f[:-4]
-        it = items.setdefault(stem, {"name": stem, "folder": None, "files": [], "length": "", "picture": "", "size": 0})
-        it["original"] = f
+        folders = []
+    for d in folders:
+        p = os.path.join(cfg["library_dir"], d)
+        if not os.path.isdir(p) or d.startswith("."):
+            continue
+        files = sorted(os.listdir(p))
+        info = ""
+        try:
+            with open(os.path.join(p, "info.txt")) as f:
+                info = f.read()
+        except OSError:
+            pass
+        orig = by_folder.get(d) or (d + ".mp4" if d + ".mp4" in done or d + ".mp4" in origs else None)
+        entry = done.get(orig, {}) if orig else {}
+        length = re.search(r"Length:\s+(\S+)", info)
+        pic = re.search(r"Picture:\s+(.+)", info)
+        items.append({"name": d, "status": "done", "folder": d, "files": files,
+                      "length": length.group(1) if length else "",
+                      "picture": pic.group(1).strip() if pic else "",
+                      "filmed": [x["date"] for x in entry.get("filmed", [])],
+                      "original": orig if orig in origs else None,
+                      "original_path": origs.get(orig),
+                      "size": sum(os.path.getsize(os.path.join(p, f)) for f in files)})
+        if orig:
+            listed.add(orig)
+    for f, rel in origs.items():
+        if f in listed or not re.match(r".+_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(_recovered)?\.mp4$", f):
+            continue
+        it = {"name": f[:-4], "folder": None, "files": [], "length": "", "picture": "", "size": 0,
+              "filmed": [], "original": f, "original_path": rel}
         if f == proc.get("tape") and proc.get("state") == "working":
             it["status"] = "processing"
         elif f in failed:
             it["status"], it["error"] = "failed", failed[f].get("error", "")
-        elif f not in done:
+        elif f in done:
+            it["status"] = "done"          # processed, but its library folder was removed
+        else:
             it["status"] = "queued"
-    for it in items.values():
-        it.setdefault("status", "done")
-    return sorted(items.values(), key=lambda i: i["name"], reverse=True)
+        items.append(it)
+    # newest capture first (capture name is the part after an optional filmed-date prefix)
+    return sorted(items, key=lambda i: (i["original"] or i["name"]), reverse=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -254,7 +275,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(rep)
         if path == "/api/reprocess":
             name = os.path.basename(data.get("name", ""))
-            if not name.endswith(".mp4") or not os.path.exists(os.path.join(cfg["originals_dir"], name)):
+            if not name.endswith(".mp4") or name not in originals_index(cfg):
                 return self._json({"ok": False, "error": "original not found"}, 404)
             st = read_json(state_path(cfg), {})
             st.pop(name, None)

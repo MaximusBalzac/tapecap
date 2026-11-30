@@ -22,7 +22,7 @@ from . import config
 from .util import log, probe, read_json, write_json
 
 COLAB_URL = "https://colab.research.google.com/github/MaximusBalzac/tapecap/blob/main/colab/TapeCap_Upscale.ipynb"
-SYNC_EVERY = 600          # seconds between sync passes
+SYNC_EVERY = 300          # seconds between sync passes (a new request triggers one sooner)
 _last = {"t": 0}
 
 
@@ -77,6 +77,12 @@ def _ls(cfg, sub):
 
 def _state_path(cfg):
     return os.path.join(cfg["library_dir"], ".processed.json")
+
+
+def poke():
+    """Ask the processor's cloud thread to sync right away."""
+    os.makedirs(config.STATE_DIR, exist_ok=True)
+    open(os.path.join(config.STATE_DIR, "cloud_now"), "w").close()
 
 
 def queue(cfg, name):
@@ -151,7 +157,11 @@ def sync(cfg, notify, status=None):
     start the Cloud Run job (gcloud back-end). Safe to call often; does work every SYNC_EVERY s."""
     if cfg.get("cloud_upscale", "off") == "off" or not rclone_path(cfg):
         return
-    if time.time() - _last["t"] < SYNC_EVERY:
+    poke = os.path.join(config.STATE_DIR, "cloud_now")      # written by the panel on a new request
+    poked = os.path.exists(poke)
+    if poked:
+        os.remove(poke)
+    if not poked and time.time() - _last["t"] < SYNC_EVERY:
         return
     _last["t"] = time.time()
     st = read_json(_state_path(cfg), {})

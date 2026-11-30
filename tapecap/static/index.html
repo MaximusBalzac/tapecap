@@ -155,7 +155,11 @@ function cloudBtn(t){
 }
 async function cloudUp(name, action){
   if (action === "queue" && !confirm("Upload this tape to your Google cloud storage to be AI-upscaled? The cloud copy is deleted afterwards.")) return;
-  await api("/api/cloud_upscale", {name, action}); loadLibrary();
+  let r; try { r = await api("/api/cloud_upscale", {name, action}); } catch(e) { r = {}; }
+  if (!r.ok) alert(r.error === "not found" ? "TapeCap needs to restart to enable cloud upscaling – it restarts by itself after the current tape. Try again then."
+                                           : "Couldn't queue this tape for cloud upscaling. Check Settings → Cloud upscaling (it must not be 'off').");
+  else alert(action === "queue" ? "Queued ☁️ – TapeCap uploads it within a few minutes and sends you the Colab link." : "Cloud upscale cancelled.");
+  loadLibrary();
 }
 async function cloudCheck(){
   const el = $("#cloudCheck"); el.textContent = "checking…";

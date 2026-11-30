@@ -290,7 +290,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/cloud_upscale":
             name = os.path.basename(data.get("name", ""))
             ok = cloud.cancel(cfg, name) if data.get("action") == "cancel" else cloud.queue(cfg, name)
-            cloud._last["t"] = 0                    # sync at the next opportunity
+            if ok:
+                cloud.poke()                         # sync within ~30 s
             return self._json({"ok": ok})
         if path == "/api/cloud_check":
             ok, msg = cloud.check(cfg)

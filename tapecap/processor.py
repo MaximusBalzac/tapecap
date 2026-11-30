@@ -453,6 +453,19 @@ def main():
         pass
     os.makedirs(config.STATE_DIR, exist_ok=True)
     log("Processor started")
+
+    def cloud_loop():
+        # cloud uploads/downloads run alongside local processing (mostly waiting on the network)
+        while running:
+            try:
+                cloud.sync(config.load(), notify, status=lambda **kw: status.set(**kw))
+            except Exception as e:
+                log(f"Cloud sync error: {e}")
+            for _ in range(30):
+                if not running:
+                    break
+                time.sleep(1)
+    threading.Thread(target=cloud_loop, daemon=True, name="cloud").start()
     while running:
         cfg = config.load()
         if os.path.exists(CANCEL):
@@ -487,10 +500,7 @@ def main():
                 notify(cfg, f"⚠️ Tape processing failed for {name}: {str(e)[:300]}")
         if queue:
             continue                            # look for the next tape straight away
-        try:
-            cloud.sync(cfg, notify, status=lambda **kw: status.set(**kw))
-        except Exception as e:
-            log(f"Cloud sync error: {e}")
+
         for _ in range(POLL):
             if not running:
                 break

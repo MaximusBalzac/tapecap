@@ -3,6 +3,7 @@ import os
 import shutil
 import struct
 import subprocess
+import threading
 import time
 import zlib
 
@@ -99,7 +100,7 @@ def disk_free(path):
 
 def write_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp, "w") as f:
         json.dump(data, f, indent=1)
     os.replace(tmp, path)

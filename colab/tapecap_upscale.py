@@ -113,7 +113,7 @@ def publish(**kw):
     """Progress for TapeCap to show (it reads <base>/status.json from the cloud folder)."""
     if not STATUS["path"]:
         return
-    kw["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    kw["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     try:
         with open(STATUS["path"] + ".part", "w") as f:
             json.dump(kw, f)

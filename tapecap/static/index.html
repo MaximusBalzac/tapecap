@@ -127,7 +127,8 @@ async function refresh(){
     const r = c.remote || {};
     if (c.waiting && c.waiting.length){
       if (r.state === "upscaling" && r.tape){
-        const age = (Date.now() - new Date(r.updated).getTime()) / 60000;
+        const upd = /Z$|[+-]\d\d:?\d\d$/.test(r.updated || "") ? r.updated : (r.updated || "") + "Z";   // cloud clocks are UTC
+        const age = Math.max(0, (Date.now() - new Date(upd).getTime()) / 60000);
         h += `<p><b>✨ Upscaling in ${c.backend === "gcloud" ? "Google Cloud" : "Colab"}: ${esc(r.tape)}</b></p>
           <div class="bar"><i style="width:${r.pct||0}%"></i></div>
           <div class="small mute">${(r.pct||0).toFixed(0)}%${r.eta_min != null ? " · about " + r.eta_min + " min left" : ""}${r.fps ? " · " + r.fps + " frames/s" : ""} · updated ${Math.round(age)} min ago${age > 15 ? " – the Colab session may have stopped; open it and Run all again" : ""}</div>`;

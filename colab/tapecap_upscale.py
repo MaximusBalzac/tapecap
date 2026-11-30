@@ -96,7 +96,7 @@ class Upscaler:
             return frames[:, ys][:, :, xs]
         torch, F = self.torch, self.F
         with torch.no_grad():
-            x = torch.from_numpy(frames).to(self.dev).permute(0, 3, 1, 2)
+            x = torch.from_numpy(np.array(frames)).to(self.dev).permute(0, 3, 1, 2)   # writable copy
             x = (x.half() if self.dev == "cuda" else x.float()) / 255.0
             y = self.net(x)
             if y.shape[-1] != tw or y.shape[-2] != th:

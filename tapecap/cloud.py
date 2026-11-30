@@ -79,6 +79,20 @@ def _transfer(cfg, src, dst, label, status, timeout):
         raise RuntimeError(f"rclone copyto failed: {''.join(tail).strip()[-300:]}")
 
 
+def publish_incoming(cfg):
+    """Write <base>/incoming.json so the upscaler knows more tapes are on the way and waits for them."""
+    st = read_json(_state_path(cfg), {})
+    coming = sorted(os.path.basename(e.get("folder", n)) + ".mp4" for n, e in st.items()
+                    if e.get("cloud") in ("queued", "uploading"))
+    tmp = os.path.join(config.STATE_DIR, "incoming.json")
+    with open(tmp, "w") as f:
+        json.dump({"coming": coming, "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, f)
+    try:
+        _rc(cfg, "copyto", tmp, f"{base(cfg)}/incoming.json", timeout=120)
+    except Exception:
+        pass
+
+
 def base(cfg):
     return f"{cfg['cloud_remote']}:{cfg['cloud_path'].strip('/')}"
 
@@ -217,6 +231,7 @@ def sync(cfg, notify, status=None):
                 log(f"Cloud: {f['Name']}: {e}")
                 _set(cfg, name, cloud="failed", cloud_error=str(e)[:300])
     # 2) uploads, within the space budget
+    publish_incoming(cfg)
     st = read_json(_state_path(cfg), {})
     in_flight = sum(f.get("Size", 0) for f in _ls(cfg, "to_upscale") + _ls(cfg, "upscaled"))
     budget = cfg["cloud_budget_gb"] * 1e9
@@ -253,6 +268,7 @@ def sync(cfg, notify, status=None):
              cloud_error=None)
         in_flight += size
         uploaded += 1
+        publish_incoming(cfg)
     if status:
         status(cloud=None)
     remote_progress(cfg, status)

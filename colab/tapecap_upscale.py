@@ -190,14 +190,45 @@ def main():
     STATUS["path"] = os.path.join(a.base, "status.json")
     os.makedirs(inbox, exist_ok=True)
     os.makedirs(outdir, exist_ok=True)
-    todo = sorted(f for f in glob.glob(os.path.join(inbox, "*.mp4"))
-                  if not os.path.exists(os.path.join(outdir, os.path.basename(f))))
-    if not todo:
-        log("Nothing to upscale – TapeCap hasn't put any tapes in Google Drive yet (TapeCap/to_upscale).")
-        return
-    log(f"{len(todo)} tape(s) to upscale:", ", ".join(os.path.basename(f) for f in todo))
-    ups = {}
-    for src in todo:
+    ups, done_names = {}, set()
+
+    def waiting():
+        return sorted(f for f in glob.glob(os.path.join(inbox, "*.mp4"))
+                      if not os.path.exists(os.path.join(outdir, os.path.basename(f)))
+                      and os.path.basename(f) not in done_names)
+
+    def still_coming():
+        """Tapes TapeCap says it is still uploading (incoming.json, refreshed by TapeCap)."""
+        try:
+            d = json.load(open(os.path.join(a.base, "incoming.json")))
+        except (OSError, ValueError):
+            return []
+        try:
+            age = time.time() - time.mktime(time.strptime(d["updated"], "%Y-%m-%dT%H:%M:%SZ")) + time.timezone
+        except (KeyError, ValueError):
+            age = 0
+        return d.get("coming", []) if age < 3 * 3600 else []
+
+    idle_since = None
+    while True:
+        todo = waiting()
+        if not todo:
+            coming = still_coming()
+            if not coming:
+                if not done_names:
+                    log("Nothing to upscale – TapeCap hasn't put any tapes in Google Drive yet (TapeCap/to_upscale).")
+                break
+            idle_since = idle_since or time.time()
+            if time.time() - idle_since > 90 * 60:
+                log("Waited 90 min for uploads – stopping. Run all again later.")
+                break
+            log(f"Waiting for {len(coming)} tape(s) TapeCap is still uploading: {', '.join(coming)}")
+            publish(state="waiting", tape=None, pct=None, coming=coming)
+            time.sleep(int(os.environ.get("TAPECAP_POLL", 120)))
+            continue
+        idle_since = None
+        log(f"{len(todo)} tape(s) to upscale:", ", ".join(os.path.basename(f) for f in todo))
+        src = todo[0]
         name = os.path.basename(src)
         job = {"factor": 2, "model": "realesr-animevideov3"}
         try:
@@ -212,6 +243,7 @@ def main():
         t0 = time.time()
         upscale_tape(src, os.path.join(outdir, name), os.path.join(a.base, "work", name[:-4]), ups[model],
                      int(job["factor"]))
+        done_names.add(name)
         log(f"✅ {name} done in {(time.time() - t0) / 60:.0f} min – TapeCap will download it automatically")
     publish(state="finished", tape=None, pct=100)
     log("All done. You can close this tab.")

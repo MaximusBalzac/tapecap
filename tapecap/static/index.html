@@ -125,8 +125,10 @@ async function refresh(){
     if (tr && tr.action) h += `<b>${tr.action === "uploading" ? "⬆️ Uploading" : "⬇️ Downloading"} ${esc(tr.tape)}</b>
         <div class="bar"><i style="width:${tr.pct||0}%"></i></div><div class="small mute">${tr.pct||0}%${tr.total_mb ? ` · ${tr.done_mb} of ${tr.total_mb} MB` : ""} · average ${esc(tr.speed||"")}${tr.eta ? " · about " + esc(tr.eta) + " left" : ""}${tr.elapsed_min ? ` · running ${tr.elapsed_min} min` : ""}</div>`;
     const r = c.remote || {};
-    if (c.waiting && c.waiting.length){
-      if (r.state === "upscaling" && r.tape){
+    if ((c.waiting && c.waiting.length) || r.state === "waiting"){
+      if (r.state === "waiting"){
+        h += `<p>✨ Colab is running and waiting for the next upload to finish – keep the Colab tab open.</p>`;
+      } else if (r.state === "upscaling" && r.tape){
         const upd = /Z$|[+-]\d\d:?\d\d$/.test(r.updated || "") ? r.updated : (r.updated || "") + "Z";   // cloud clocks are UTC
         const age = Math.max(0, (Date.now() - new Date(upd).getTime()) / 60000);
         h += `<p><b>✨ Upscaling in ${c.backend === "gcloud" ? "Google Cloud" : "Colab"}: ${esc(r.tape)}</b></p>
@@ -135,7 +137,7 @@ async function refresh(){
       } else {
         h += `<p>☁️ ${c.waiting.length} tape(s) are in Google ${c.backend === "gcloud" ? "Cloud – the upscaler is starting" : `Drive, ready to upscale. <a href="${c.colab_url}" target="_blank"><b>Open the Colab notebook</b></a>, choose the free <b>T4 GPU</b> and press <i>Run all</i>.`}</p>`;
       }
-      h += `<div class="small mute">In the cloud: ${c.waiting.map(esc).join(", ")}</div>`;
+      if (c.waiting && c.waiting.length) h += `<div class="small mute">In the cloud: ${c.waiting.map(esc).join(", ")}</div>`;
     }
     const q = (c.counts || {}).queued; if (q) h += `<p class="small">Waiting to upload: ${q}</p>`;
     $("#cloud").innerHTML = h || `<span class="mute">Nothing in the cloud.</span>`;

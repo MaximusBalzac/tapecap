@@ -115,6 +115,7 @@ See [Upscaling → Google's cloud](upscaling.md#upscaling-in-googles-cloud-no-gr
 | `cloud_remote` | `gdrive` | rclone remote name (`rclone listremotes`) |
 | `cloud_path` | `TapeCap` | Folder on the remote. For `gcloud`, include the bucket: `<bucket>/TapeCap`. |
 | `cloud_budget_gb` | `8` | Most GB waiting in the cloud at once |
+| `cloud_enhance` | `medium` | Brighten dark and backlit scenes and correct levels before upscaling: `off`, `light`, `medium` or `strong` |
 | `cloud_model` | `realesr-animevideov3` | Or `realesr-general-x4v3`: more natural texture, slower |
 | `gcloud_project`, `gcloud_region`, `gcloud_job`, `gcloud_key_file` | | Printed by `cloud/deploy_gcloud.sh` |
 | `cloud_rclone` | *(empty)* | Path to rclone if it isn't on `PATH` |

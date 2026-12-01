@@ -117,6 +117,16 @@ No notebook to open: TapeCap starts a Cloud Run job with an **NVIDIA L4** GPU it
    - Cloud folder: `<bucket>/TapeCap`
    - the project, region, job name and key-file path the script printed
 
+### Picture enhancement (dark and backlit scenes)
+
+Before upscaling, the cloud upscaler can also **enhance the picture** (**Settings → Cloud upscaling → Enhance picture**: off / light / **medium** / strong):
+
+- **Backlit and under-exposed scenes**, where a lamp or window lights part of the frame and leaves the room dark, are brightened with local tone mapping. Dark areas are lifted and bright areas protected, with no halos around people. Colour and local contrast are restored so it doesn't look washed out.
+- The amount is decided **frame by frame**: strongest when a dark picture sits next to a large bright light, gentle for night scenes, and **nothing at all for normal well-lit scenes**. It's smoothed over time, so brightness never flickers.
+- Black and white levels are gently corrected.
+
+It runs on the GPU and costs almost no extra time. The upscaling AI then cleans up the grain that brightening brings out of dark areas. Parts that are pure white (the lamp or window itself) carry no detail, so they can't be recovered.
+
 Both options run the same upscaler, [`colab/tapecap_upscale.py`](../colab/tapecap_upscale.py): Real-ESRGAN compact models on PyTorch/CUDA in fp16, 60-second resumable chunks, and audio, subtitles, chapters and title copied from the source.
 
 ## Installing Real-ESRGAN by hand

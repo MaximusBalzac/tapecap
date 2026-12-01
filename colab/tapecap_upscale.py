@@ -45,11 +45,97 @@ def probe(path):
             "dur": float(d["format"]["duration"])}
 
 
+
+# ---------------------------------------------------------------- enhance --
+ENHANCE_STRENGTH = {"off": 0.0, "light": 0.5, "medium": 0.8, "strong": 1.1}
+
+
+class Enhancer:
+    """Picture clean-up on the GPU before upscaling (PyTorch, works on CUDA or CPU).
+
+    * Backlit / under-exposed scenes (a lamp or window lights part of the frame and the room
+      is dark): dark areas are lifted with local tone mapping (edge-aware lighting estimate =
+      self-guided filter, so no halos around people), bright areas are protected, colour that
+      dark areas lost is put back, and local contrast is restored. The amount is decided per
+      frame from how much of the picture is dark next to a large bright area, and smoothed over
+      time so the brightness never flickers. Normal, well-lit scenes are left alone.
+    * Levels: black and white points are gently stretched (also smoothed over time).
+    """
+
+    def __init__(self, torch, F, dev, level="medium"):
+        self.torch, self.F, self.dev = torch, F, dev
+        self.k = ENHANCE_STRENGTH.get(level, 0.55)
+        self.ema = None
+        self.lv = None
+
+    def _box(self, x, r):
+        return self.F.avg_pool2d(self.F.pad(x, (r, r, r, r), mode="reflect"), 2 * r + 1, stride=1)
+
+    def _guided(self, I, r, eps):
+        m = self._box(I, r)
+        var = self._box(I * I, r) - m * m
+        a = var / (var + eps)
+        b = m - a * m
+        return self._box(a, r) * I + self._box(b, r)
+
+    def __call__(self, x):
+        """x: float tensor (N,3,H,W) RGB in 0..1 -> same."""
+        if self.k <= 0:
+            return x
+        torch, F = self.torch, self.F
+        H, W = x.shape[-2:]
+        lum = (0.299 * x[:, 0:1] + 0.587 * x[:, 1:2] + 0.114 * x[:, 2:3]).float()
+        small = F.interpolate(lum, scale_factor=0.25, mode="area")
+        base = F.interpolate(self._guided(small, 6, 0.02), size=(H, W), mode="bilinear", align_corners=False)
+        blur = self._box(small, 3)
+        bright = (blur > 0.85).float().mean((1, 2, 3))          # share of large bright areas (lamp, window)
+        med = small.flatten(1).median(dim=1).values
+        darkness = ((0.32 - med) / 0.17).clamp(0, 1)            # how under-exposed the picture is overall
+        need = darkness * (0.3 + 0.7 * (bright * 15).clamp(0, 1))   # strongest when dark next to a big light
+        lo = torch.quantile(small.flatten(1), 0.01, dim=1)
+        hi = torch.quantile(small.flatten(1), 0.995, dim=1)
+        st, lvs = [], []
+        for i in range(x.shape[0]):                 # smooth over time, frame by frame
+            v = float(need[i])
+            self.ema = v if self.ema is None else 0.92 * self.ema + 0.08 * v
+            st.append(self.ema * self.k)
+            l2 = (float(lo[i]), float(hi[i]))
+            self.lv = l2 if self.lv is None else (0.95 * self.lv[0] + 0.05 * l2[0], 0.95 * self.lv[1] + 0.05 * l2[1])
+            lvs.append(self.lv)
+        s = torch.tensor(st, device=x.device).view(-1, 1, 1, 1)
+        xf = x.float()
+        # levels: move black point towards 0.02 and white point towards 0.98 by half the distance
+        blk = torch.tensor([max(0.0, min(0.12, l[0])) for l in lvs], device=x.device).view(-1, 1, 1, 1)
+        wht = torch.tensor([min(1.0, max(0.75, l[1])) for l in lvs], device=x.device).view(-1, 1, 1, 1)
+        nb, nw = blk * 0.5 + 0.01, wht * 0.5 + 0.49
+        xf = ((xf - blk) / (wht - blk)).clamp(0, 1) * (nw - nb) + nb
+        lum = (0.299 * xf[:, 0:1] + 0.587 * xf[:, 1:2] + 0.114 * xf[:, 2:3])
+        # shadow lift / highlight protection
+        lift = s * (1 - base) ** 3 * 0.55
+        comp = (s > 0.02).float() * 0.3 * (base - 0.7).clamp(0, 1)
+        gain = ((lum + lift - comp) / lum.clamp(min=1e-3)).clamp(0.6, 4.0)
+        out = xf * gain
+        g = (lum * gain)
+        out = g + (out - g) * (1 + 0.45 * lift / 0.55)          # give lifted areas their colour back
+        # local contrast (keeps the lifted picture from looking flat)
+        ol = 0.299 * out[:, 0:1] + 0.587 * out[:, 1:2] + 0.114 * out[:, 2:3]
+        olb = F.interpolate(self._box(F.interpolate(ol, scale_factor=0.25, mode="area"), 4), size=(H, W),
+                            mode="bilinear", align_corners=False)
+        out = out + (0.15 + 0.6 * s) * (ol - olb)
+        return out.clamp(0, 1).to(x.dtype)
+
 # ------------------------------------------------------------------ model --
 class Upscaler:
     def __init__(self, model, fake=False):
         self.fake = fake
+        self.enhancer = None
         if fake:
+            try:
+                import torch
+                import torch.nn.functional as F
+                self.torch, self.F, self.dev = torch, F, "cpu"
+            except ImportError:
+                self.torch = None
             return
         import torch
         import torch.nn as nn
@@ -88,8 +174,16 @@ class Upscaler:
             self.net = self.net.half()
         log("model ready on", self.dev.upper(), torch.cuda.get_device_name(0) if self.dev == "cuda" else "")
 
+    def set_enhance(self, level):
+        """Start a new tape: fresh enhancer (its time smoothing must not carry over between tapes)."""
+        self.enhancer = Enhancer(self.torch, self.F, self.dev, level) if getattr(self, "torch", None) and level != "off" else None
+
     def __call__(self, frames, tw, th):
         """frames: uint8 array (N, H, W, 3) -> uint8 (N, th, tw, 3)."""
+        if self.fake and self.enhancer:
+            torch = self.torch
+            x = torch.from_numpy(np.array(frames)).permute(0, 3, 1, 2).float() / 255.0
+            frames = (self.enhancer(x).clamp(0, 1) * 255).round().byte().permute(0, 2, 3, 1).numpy()
         if self.fake:
             ys = (np.arange(th) * frames.shape[1] // th)
             xs = (np.arange(tw) * frames.shape[2] // tw)
@@ -98,6 +192,8 @@ class Upscaler:
         with torch.no_grad():
             x = torch.from_numpy(np.array(frames)).to(self.dev).permute(0, 3, 1, 2)   # writable copy
             x = (x.half() if self.dev == "cuda" else x.float()) / 255.0
+            if self.enhancer:
+                x = self.enhancer(x)
             y = self.net(x)
             if y.shape[-1] != tw or y.shape[-2] != th:
                 y = F.interpolate(y.float(), size=(th, tw), mode="bicubic", align_corners=False, antialias=True)
@@ -230,7 +326,7 @@ def main():
         log(f"{len(todo)} tape(s) to upscale:", ", ".join(os.path.basename(f) for f in todo))
         src = todo[0]
         name = os.path.basename(src)
-        job = {"factor": 2, "model": "realesr-animevideov3"}
+        job = {"factor": 2, "model": "realesr-animevideov3", "enhance": "medium"}
         try:
             job.update(json.load(open(src[:-4] + ".json")))
         except (OSError, ValueError):
@@ -238,7 +334,8 @@ def main():
         model = job["model"] if job["model"] in MODELS else "realesr-animevideov3"
         if model not in ups:
             ups[model] = Upscaler(model, fake=a.fake)
-        log(f"Upscaling {name} ({job['factor']}x, {model})")
+        ups[model].set_enhance(job.get("enhance", "medium"))
+        log(f"Upscaling {name} ({job['factor']}x, {model}, enhance: {job.get('enhance', 'medium')})")
         publish(state="upscaling", tape=name, pct=0, eta_min=None, fps=None)
         t0 = time.time()
         upscale_tape(src, os.path.join(outdir, name), os.path.join(a.base, "work", name[:-4]), ups[model],

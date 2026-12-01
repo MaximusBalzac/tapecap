@@ -65,6 +65,7 @@ DEFAULTS = {
     "cloud_path": "TapeCap",         # folder on that remote (gcloud: <bucket>/TapeCap)
     "cloud_budget_gb": 8,            # max GB waiting in the cloud at once (free Drive = 15 GB)
     "cloud_model": "realesr-animevideov3",
+    "cloud_enhance": "medium",       # off | light | medium | strong – brighten dark/backlit scenes, levels
     "cloud_rclone": "",              # path to rclone ("" = search)
     "gcloud_project": "",
     "gcloud_region": "us-central1",
@@ -93,6 +94,7 @@ CHOICES = {
     "cloud_upscale": ["off", "selected", "all"],
     "cloud_upscale_backend": ["colab", "gcloud"],
     "cloud_model": ["realesr-animevideov3", "realesr-general-x4v3"],
+    "cloud_enhance": ["off", "light", "medium", "strong"],
 }
 
 _lock = threading.Lock()

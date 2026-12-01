@@ -255,7 +255,7 @@ def sync(cfg, notify, status=None):
         os.makedirs(os.path.dirname(job), exist_ok=True)
         with open(job, "w") as fh:
             json.dump({"factor": cfg["upscale_factor"], "model": cfg.get("cloud_model", "realesr-animevideov3"),
-                       "name": name}, fh)
+                       "enhance": cfg.get("cloud_enhance", "medium"), "name": name}, fh)
         try:
             _rc(cfg, "copyto", job, f"{base(cfg)}/to_upscale/{stem}.json", timeout=300)
             _transfer(cfg, src, f"{base(cfg)}/to_upscale/{remote_file}", {"action": "uploading", "tape": name},

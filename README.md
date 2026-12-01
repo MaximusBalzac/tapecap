@@ -21,7 +21,7 @@ A built-in web **control panel** shows the live picture and progress, and lets y
 | 🎥 **Video stabilization** | Two-pass stabilization (vid.stab) smooths out handheld camcorder shake. |
 | 📐 **Picture correction** | Crops the black edges and fixes the shape to a true 4:3 (capture sticks produce a picture 12 % too wide). |
 | 🚀 **AI upscaling (optional)** | Real-ESRGAN upscaling (2×/3×/4×) when the computer has a supported Vulkan GPU, using more than one card if available. |
-| ☁️ **Cloud upscaling** | No GPU? Send tapes to **Google Colab** (free T4 GPU) or, if you're happy to pay, a **Google Cloud Run** L4 job; upscaled copies come back to the library automatically. |
+| ☁️ **Cloud upscaling** | No GPU? Send tapes to **Google Colab** (free T4 GPU) or, if you're happy to pay, a **Google Cloud Run** L4 job; upscaled copies come back to the library automatically. Dark and backlit scenes are brightened on the way. |
 | 💬 **Transcripts & subtitles** | Offline speech-to-text with faster-whisper. Subtitles are embedded in the MP4 and also saved as `.srt` and `.txt`. |
 | 📅 **Filmed-date naming** | Reads the camcorder's date stamp burned into the picture (e.g. `3.16.90`, or Sony Digital8 DATA CODE `MAR 11 2006 8:12 PM`) anywhere in the tape, and names the tape by the date it was filmed. |
 | 📑 **Chapters & contact sheet** | Chapters at each camera stop/start point, plus a thumbnail sheet for every tape. |

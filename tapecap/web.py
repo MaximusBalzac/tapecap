@@ -9,7 +9,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import cloud, config, devices
+from . import cloud, config, devices, editor
 from .notify import hermes_path
 from .processor import CANCEL, FAILED, STATUS, state_path
 from .util import disk_free, read_json, write_json
@@ -101,13 +101,14 @@ def library(cfg):
                       "filmed": [x["date"] for x in entry.get("filmed", [])],
                       "cloud": entry.get("cloud"), "cloud_error": entry.get("cloud_error"),
                       "upscaled": entry.get("upscaled"),
+                      "edited": d + "_unedited.mp4" in files,
                       "original": orig if orig in origs else None,
                       "original_path": origs.get(orig),
                       "size": sum(os.path.getsize(os.path.join(p, f)) for f in files)})
         if orig:
             listed.add(orig)
     for f, rel in origs.items():
-        if f in listed or not re.match(r".+_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(_recovered)?\.mp4$", f):
+        if f in listed or done.get(f, {}).get("deleted") or not re.match(r".+_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(_recovered)?\.mp4$", f):
             continue
         it = {"name": f[:-4], "folder": None, "files": [], "length": "", "picture": "", "size": 0,
               "filmed": [], "original": f, "original_path": rel}
@@ -231,6 +232,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(device_report(fresh="fresh" in u.query))
         if path == "/api/library":
             return self._json(library(cfg))
+        if path.startswith("/static/"):
+            p = self._inside(STATIC, path[len("/static/"):])
+            return self._file(p) if p else self._json({"error": "forbidden"}, 403)
+        q = urllib.parse.parse_qs(u.query)
+        if path == "/api/edit":
+            try:
+                return self._json(editor.info(cfg, q.get("folder", [""])[0]))
+            except Exception as e:
+                return self._json({"error": str(e)}, 404)
+        if path == "/api/edit/job":
+            return self._json(editor.JOBS.get(os.path.basename(q.get("folder", [""])[0])) or {})
+        if path == "/api/filmstrip":
+            try:
+                return self._file(editor.filmstrip(cfg, q.get("folder", [""])[0]))
+            except Exception as e:
+                return self._json({"error": str(e)}, 404)
+        if path == "/api/trash":
+            editor.purge_trash(cfg)
+            return self._json(editor.trash_list(cfg))
         if path.startswith("/files/lib/") and path.endswith(".vtt"):
             p = self._inside(cfg["library_dir"], path[len("/files/lib/"):-4] + ".srt")
             if not p or not os.path.exists(p):
@@ -295,6 +315,30 @@ class Handler(BaseHTTPRequestHandler):
             write_json(FAILED, f)
             shutil.rmtree(os.path.join(cfg["work_dir"], "process", name[:-4]), ignore_errors=True)
             return self._json({"ok": True})
+        if path == "/api/edit/save":
+            try:
+                editor.save(cfg, data.get("folder", ""), data.get("clips") or [], bool(data.get("as_new")))
+                return self._json({"ok": True})
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+        if path == "/api/edit/revert":
+            try:
+                return self._json({"ok": editor.revert(cfg, data.get("folder", ""))})
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+        if path == "/api/delete":
+            try:
+                items = {i["folder"]: i for i in library(cfg) if i.get("folder")}
+                it = items.get(os.path.basename(data.get("folder", "")), {})
+                tid = editor.delete(cfg, data.get("folder", ""), bool(data.get("original")), it.get("original_path"))
+                return self._json({"ok": True, "id": tid})
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+        if path == "/api/restore":
+            try:
+                return self._json({"ok": True, "name": editor.restore(cfg, data.get("id", ""))})
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
         if path == "/api/cloud_upscale":
             name = os.path.basename(data.get("name", ""))
             ok = cloud.cancel(cfg, name) if data.get("action") == "cancel" else cloud.queue(cfg, name)

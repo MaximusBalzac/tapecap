@@ -7,7 +7,7 @@
 <style>
 :root{--bg:#f4f5f7;--card:#fff;--ink:#1d2330;--mute:#6b7280;--line:#e3e6eb;--acc:#2563eb;--rec:#dc2626;--ok:#16a34a;--warn:#d97706}
 @media (prefers-color-scheme:dark){:root{--bg:#111418;--card:#1b1f26;--ink:#e7e9ee;--mute:#9aa3b2;--line:#2b313b;--acc:#60a5fa}}
-*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
 header{display:flex;align-items:center;gap:16px;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 header h1{font-size:18px;margin:0}header nav{display:flex;gap:4px;margin-left:auto}
 nav button{border:0;background:none;color:var(--mute);padding:8px 14px;border-radius:8px;font:inherit;cursor:pointer}
@@ -69,6 +69,7 @@ dialog .x{position:absolute;top:8px;right:8px}
 
 <section id="tab-library" hidden>
   <div class="card"><div class="tapes" id="tapes"></div><p class="mute" id="libEmpty" hidden>No tapes yet – play one and it will appear here.</p></div>
+  <div class="card" id="trash" hidden></div>
 </section>
 
 <section id="tab-settings" hidden>
@@ -88,6 +89,7 @@ let tab = "status";
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.tab));
 function show(t){ if (!["status","library","settings"].includes(t)) t = "status"; tab = t; history.replaceState(null, "", "#" + t); document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   ["status","library","settings"].forEach(x => $("#tab-"+x).hidden = x !== t);
+  const ed = document.getElementById("tab-editor"); if (ed) ed.hidden = true;
   if (t === "library") loadLibrary(); if (t === "settings") loadSettings(); }
 
 const STATES = {idle:"Waiting for a tape", recording:"Recording", saving:"Saving…", no_device:"No capture device",
@@ -148,6 +150,7 @@ async function stopRec(){ if (confirm("Stop recording now? The tape so far will 
 async function cancelJob(){ if (confirm("Cancel processing this tape? You can re-process it later from the Library.")) await api("/api/cancel", {}); }
 
 async function loadLibrary(){
+  if (window.loadTrash) loadTrash();
   const items = await api("/api/library");
   $("#libEmpty").hidden = items.length > 0;
   $("#tapes").innerHTML = items.map(t => {
@@ -159,7 +162,7 @@ async function loadLibrary(){
       ${img ? `<img src="${img}" onclick="play('${mp4}','${srt}')" title="Play">` : `<div class="mute small" style="aspect-ratio:4/3;display:grid;place-items:center;background:var(--bg);border-radius:8px">${t.status === "done" ? "no preview" : t.status}</div>`}
       <h3>${t.filmed && t.filmed.length ? "📅 " + esc(fmtDates(t.filmed)) : esc(t.name)}</h3>
       ${t.filmed && t.filmed.length ? `<div class="small mute">${esc(t.original || t.name)}</div>` : ""}
-      <span class="tag ${t.status}">${t.status}</span> <span class="small mute">${esc(t.length)} ${t.picture ? "· "+esc(t.picture) : ""} ${t.size ? "· "+gb(t.size) : ""}</span>
+      <span class="tag ${t.status}">${t.status}</span>${t.edited ? ` <span class="tag">✂️ edited</span>` : ""} <span class="small mute">${esc(t.length)} ${t.picture ? "· "+esc(t.picture) : ""} ${t.size ? "· "+gb(t.size) : ""}</span>
       ${t.cloud ? `<span class="tag ${t.cloud === "failed" ? "failed" : "processing"}">${{queued:"☁️ waiting to upload", uploading:"☁️ uploading…", uploaded:"☁️ in the cloud – see Status for progress", done:"✨ upscaled in the cloud", failed:"☁️ cloud upscale failed"}[t.cloud] || t.cloud}</span>` : ""}
       ${t.cloud_error ? `<div class="small" style="color:var(--rec)">${esc(t.cloud_error)}</div>` : ""}
       ${t.error ? `<div class="small" style="color:var(--rec)">${esc(t.error).slice(0,200)}</div>` : ""}
@@ -167,6 +170,8 @@ async function loadLibrary(){
         ${mp4 ? `<button class="b" onclick="play('${mp4}','${srt}')">▶ Play</button><a class="b" href="${mp4}?download" download>Download</a>` : ""}
         ${t.files.includes("transcript.txt") ? `<a class="b" href="${base}transcript.txt" target="_blank">Transcript</a>` : ""}
         ${t.files.includes(t.name + "_SD.mp4") ? `<a class="b" href="${base}${encodeURIComponent(t.name+"_SD.mp4")}?download" download>Standard version</a>` : ""}
+        ${t.status === "done" && t.folder ? `<button class="b" onclick="openEditor('${esc(t.folder)}')">✂️ Edit</button>` : ""}
+        ${t.folder ? `<button class="b" onclick="deleteTape('${esc(t.folder)}', ${t.original_path ? "true" : "false"})">🗑 Delete</button>` : ""}
         ${cloudBtn(t)}
         ${t.original && t.status !== "processing" ? `<button class="b" onclick="reprocess('${esc(t.original)}')">${t.status === "failed" ? "Retry" : "Re-process"}</button>` : ""}
       </div></div>`;
@@ -328,7 +333,8 @@ async function saveSettings(){
   $("#saveMsg").innerHTML = `<span style="color:var(--ok)">Saved – applied ${esc(r.applied)}. ${esc(r.note || "")}</span>`;
   CFG = null; loadSettings();
 }
-show(location.hash.slice(1)); refresh(); setInterval(refresh, 1500);
+window.START_HASH = location.hash; show(location.hash.startsWith("#edit=") ? "library" : location.hash.slice(1)); refresh(); setInterval(refresh, 1500);
 </script>
+<script src="/static/editor.js"></script>
 </body>
 </html>

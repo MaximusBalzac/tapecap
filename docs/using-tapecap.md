@@ -73,6 +73,26 @@ Buttons:
 - **Standard version**: only on upscaled tapes when *Also keep the standard version* is on.
 - **Re-process**: runs the tape through processing again with the *current* settings, for example after changing stabilization strength. The library copy is replaced when it finishes. The original is never changed.
 
+### Editing a tape
+
+Press **✂️ Edit** on a tape in the Library. The editor opens with the video and a strip of thumbnails covering the whole tape:
+
+- **Move around:** click or drag on the strip; use the ±5 s and ◀ frame ▶ buttons, or the arrow keys (Shift = 5 s).
+- **Cut a piece out of the middle:** go to where it starts, press **[ Mark start** (key **I**), go to where it ends, press **Mark end ]** (key **O**), then **✂️ Cut out marked part** (key **X**).
+- **Trim:** mark the part you want and press **Keep only marked part**.
+- **Split** (key **S**) cuts a clip in two at the current point. Each part can then be moved separately.
+- **Rearrange:** in the **Clips** list, drag ☰ or use ↑ ↓. The finished video plays the clips top to bottom.
+- Remove a clip with 🗑, or play it with ▶.
+- **▶ Preview the whole edit** plays the result without saving. **↶ Undo** (Ctrl+Z) steps back.
+- **💾 Save changes** renders the edited video in the background. Subtitles and chapters move with the cuts, and an upscaled tape's standard version is cut the same way.
+- **Save as a new tape** keeps the original as it is and adds the edit to the Library as `<name>_edit1`.
+
+Edits are **never destructive**. The first save keeps the untouched video as `<name>_unedited.mp4`, and every later save starts from it. You can reopen the editor to change the edit, or press **Restore the unedited original** to undo all edits.
+
+### Deleting a tape
+
+Press **🗑 Delete**. You can choose to delete the original recording as well; without it, the tape can't be re-processed. Deleted tapes go to **Recently deleted** at the bottom of the Library and can be **restored for 30 days**. After that they're removed for good.
+
 ### Settings
 
 ![Settings](images/settings.png)

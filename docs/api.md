@@ -121,6 +121,18 @@ A list, newest first:
 
 Add `?download` to any `/files/…` URL to get a "save as" download. Paths are confined to the library and originals folders.
 
+## Editing and deleting
+
+| Request | Does |
+|---|---|
+| `GET /api/edit?folder=<tape>` | Editor info: duration, current clips, chapters, whether it's already edited |
+| `GET /api/filmstrip?folder=<tape>` | Thumbnail strip image for the timeline |
+| `POST /api/edit/save {"folder", "clips": [{"a": s, "b": s}, …], "as_new": false}` | Render the edit in the background (clips in play order, in seconds of the unedited video) |
+| `GET /api/edit/job?folder=<tape>` | Render progress: `{"state": "rendering"/"done"/"failed", "pct"}` |
+| `POST /api/edit/revert {"folder"}` | Restore the unedited original |
+| `POST /api/delete {"folder", "original": false}` | Move to Recently deleted (optionally with the original recording) |
+| `GET /api/trash` · `POST /api/restore {"id"}` | List / restore recently deleted tapes |
+
 ## Examples
 
 ```bash

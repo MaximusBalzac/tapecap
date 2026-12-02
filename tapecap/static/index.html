@@ -246,6 +246,7 @@ const SECTIONS = [
   ["output_height","Output height (pixels)","number","480 keeps the tape's real detail. Upscaling (below) is the way to go bigger."],
   ["stabilize","Stabilize shaky video","select","Stronger = steadier, but zooms in slightly more."],
   ["sharpen","Light sharpening","bool",""],
+  ["remove_specks","Remove white/black specks","bool","Removes tiny dots from tape dropouts and the 'sparkle' along sharp edges. Text and detail are kept."],
  ]],
  ["Upscaling (needs a graphics card)", [
   ["upscale","AI upscaling","select","Auto = only on a computer with a dedicated graphics card. On = also use built-in graphics (very slow)."],
@@ -276,7 +277,9 @@ const SECTIONS = [
   ["cloud_path","Cloud folder","text","Folder on that remote. colab: TapeCap  ·  gcloud: <bucket>/TapeCap"],
   ["cloud_budget_gb","Max GB in the cloud at once","number","Free Google Drive has 15 GB – keep this below that."],
   ["cloud_enhance","Enhance picture (dark / backlit scenes)","select","Brightens rooms left dark by a lamp or window and gently corrects levels, before upscaling. Normal, well-lit scenes are left alone. off · light · medium · strong"],
-  ["cloud_model","Cloud AI model","select","realesr-animevideov3 = fast, smooth · realesr-general-x4v3 = more natural texture, slower"],
+  ["cloud_despeckle","Remove specks before upscaling","bool","Stops the AI from sharpening tape specks into crisp white dots."],
+  ["cloud_model","Cloud AI model","select","realesr-animevideov3 = fast (about 1.5–2 h of Colab per hour of tape) · realesr-general-x4v3 = best quality: smooths tape noise instead of sharpening it, about twice as slow"],
+  ["cloud_denoise","Noise removal (general model only)","number","0 = none … 1 = strongest. 0.5 is a good start; raise it for very noisy tapes.",0.1],
   ["gcloud_project","Google Cloud project ID","text","gcloud only"],
   ["gcloud_region","Google Cloud region","text","gcloud only – a region with Cloud Run L4 GPUs, e.g. us-central1"],
   ["gcloud_job","Cloud Run job name","text","gcloud only"],

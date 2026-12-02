@@ -34,7 +34,7 @@ STAB_SMOOTHING = {"light": 10, "normal": 20, "strong": 35}
 HISS = {"off": None, "light": "afftdn=nr=8:nf=-30", "medium": "afftdn=nf=-25", "strong": "afftdn=nr=20:nf=-25"}
 LONG_GAP, FILL_EVERY, MIN_CHAPTER = 600, 300, 30
 # settings that change the output; if they differ from an interrupted run, start over
-OUTPUT_KEYS = ("crop_edges", "aspect", "output_height", "stabilize", "sharpen", "rumble_filter",
+OUTPUT_KEYS = ("crop_edges", "aspect", "output_height", "stabilize", "sharpen", "remove_specks", "rumble_filter",
                "hiss_reduction", "normalize_audio", "loudness_target", "transcribe", "whisper_model",
                "language", "chapters", "chapter_sensitivity", "upscale", "upscale_factor", "upscale_model",
                "date_scan", "name_by_filmed_date", "date_order")
@@ -258,6 +258,10 @@ def enhance(src, info, crop, meta, srt, out, work, cfg):
     oh = cfg["output_height"]
     ow = round(oh * (16 / 9 if cfg["aspect"] == "16:9" else 4 / 3) / 2) * 2
     vf = f"crop={w}:{h}:{x}:{y}" if cfg["crop_edges"] else "null"
+    if cfg.get("remove_specks", True):
+        # replace pixels that differ strongly from their 3x3 median (tape dropouts / edge sparkle)
+        vf = ("split[ds_a][ds_b];[ds_b]median=radius=1[ds_m];[ds_a][ds_m]lut2="
+              "c0='if(gt(abs(x-y),45),y,x)':c1='if(gt(abs(x-y),30),y,x)':c2='if(gt(abs(x-y),30),y,x)',") + vf
     vf += f",scale={ow}:{oh}:flags=lanczos,setsar=1"
     dur = info["duration"]
     if cfg["stabilize"] != "off":
@@ -269,7 +273,8 @@ def enhance(src, info, crop, meta, srt, out, work, cfg):
         vf += (f",vidstabtransform=input={trf}:smoothing={STAB_SMOOTHING[cfg['stabilize']]}:"
                "optzoom=1:zoomspeed=0.2:interpol=bicubic")
     if cfg["sharpen"]:
-        vf += ",unsharp=5:5:0.6:3:3:0.0"
+        # gentle, wide sharpening: crisper edges without turning tape grain into specks
+        vf += ",unsharp=7:7:0.35:5:5:0.0"
     has_subs = srt and os.path.exists(srt) and os.path.getsize(srt) > 0
     cmd = ff("-v", "error", "-i", src, "-i", meta) + (["-i", srt] if has_subs else [])
     cmd += ["-map", "0:v:0", "-map", "0:a?"] + (["-map", "2:s"] if has_subs else [])

@@ -127,6 +127,12 @@ Before upscaling, the cloud upscaler can also **enhance the picture** (**Setting
 
 It runs on the GPU and costs almost no extra time. The upscaling AI then cleans up the grain that brightening brings out of dark areas. Parts that are pure white (the lamp or window itself) carry no detail, so they can't be recovered.
 
+### White specks and grain
+
+Worn tapes have tiny white or black specks (dropouts), and a "sparkle" along sharp edges. An AI upscaler sees these as detail and sharpens them into crisp dots. The cloud upscaler therefore **removes specks first** (`cloud_despeckle`, on by default). TapeCap's normal processing does the same for the standard copy (`remove_specks`).
+
+For very noisy tapes, choose **Cloud AI model → `realesr-general-x4v3`** with **Noise removal** around 0.5. It smooths tape noise instead of sharpening it, at about half the speed of the default model. Real highlights, like sun glinting on water, are part of the picture and stay.
+
 Both options run the same upscaler, [`colab/tapecap_upscale.py`](../colab/tapecap_upscale.py): Real-ESRGAN compact models on PyTorch/CUDA in fp16, 60-second resumable chunks, and audio, subtitles, chapters and title copied from the source.
 
 ## Installing Real-ESRGAN by hand

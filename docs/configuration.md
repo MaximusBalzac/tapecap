@@ -65,7 +65,8 @@ All three folders must be full paths. They're created and tested for write acces
 | `aspect` | `4:3` | Output shape. Nearly all tapes are 4:3. `16:9` is for widescreen camcorder recordings. |
 | `output_height` | `480` | Output height in pixels; the width follows from the aspect (480 → 640×480). 480 keeps all the detail a tape really has. Use upscaling rather than this to go bigger. |
 | `stabilize` | `normal` | Camera-shake removal: `off`, `light` (smoothing 10), `normal` (20) or `strong` (35). Stronger is steadier but zooms in a little more, and pans can look "floaty". |
-| `sharpen` | `true` | A light unsharp mask after stabilization. |
+| `sharpen` | `true` | A gentle, wide unsharp mask after stabilization. It's kept light on purpose: strong sharpening turns tape grain into white specks. |
+| `remove_specks` | `true` | Removes isolated white or black dots from tape dropouts and the "sparkle" along sharp edges: any pixel that differs strongly from its 3×3 neighbourhood takes the neighbourhood's median value. Text such as date stamps and real detail are kept. |
 
 ## Upscaling
 
@@ -116,7 +117,9 @@ See [Upscaling → Google's cloud](upscaling.md#upscaling-in-googles-cloud-no-gr
 | `cloud_path` | `TapeCap` | Folder on the remote. For `gcloud`, include the bucket: `<bucket>/TapeCap`. |
 | `cloud_budget_gb` | `8` | Most GB waiting in the cloud at once |
 | `cloud_enhance` | `medium` | Brighten dark and backlit scenes and correct levels before upscaling: `off`, `light`, `medium` or `strong` |
-| `cloud_model` | `realesr-animevideov3` | Or `realesr-general-x4v3`: more natural texture, slower |
+| `cloud_despeckle` | `true` | Remove specks before the AI upscales, so it doesn't sharpen them into crisp white dots |
+| `cloud_model` | `realesr-animevideov3` | Fast (about 1.5–2 h of free Colab time per hour of tape). `realesr-general-x4v3` is best for noisy tapes: it smooths tape noise instead of sharpening it, but is about twice as slow. |
+| `cloud_denoise` | `0.5` | Noise removal for `realesr-general-x4v3`, from 0 (none) to 1 (strongest) |
 | `gcloud_project`, `gcloud_region`, `gcloud_job`, `gcloud_key_file` | | Printed by `cloud/deploy_gcloud.sh` |
 | `cloud_rclone` | *(empty)* | Path to rclone if it isn't on `PATH` |
 

@@ -39,6 +39,7 @@ DEFAULTS = {
     "output_height": 480,
     "stabilize": "normal",           # off | light | normal | strong
     "sharpen": True,
+    "remove_specks": True,           # remove isolated white/black specks (tape dropouts, edge sparkle)
     # --- extras ---------------------------------------------------------
     "transcribe": True,
     "whisper_model": "small.en",     # tiny.en | base.en | small.en | medium.en
@@ -65,7 +66,9 @@ DEFAULTS = {
     "cloud_path": "TapeCap",         # folder on that remote (gcloud: <bucket>/TapeCap)
     "cloud_budget_gb": 8,            # max GB waiting in the cloud at once (free Drive = 15 GB)
     "cloud_model": "realesr-animevideov3",
-    "cloud_enhance": "medium",       # off | light | medium | strong – brighten dark/backlit scenes, levels
+    "cloud_enhance": "medium",
+    "cloud_despeckle": True,         # remove specks before upscaling (so they aren't sharpened)
+    "cloud_denoise": 0.5,            # 0–1, only with realesr-general-x4v3 (best quality, ~2x slower)       # off | light | medium | strong – brighten dark/backlit scenes, levels
     "cloud_rclone": "",              # path to rclone ("" = search)
     "gcloud_project": "",
     "gcloud_region": "us-central1",
@@ -152,7 +155,7 @@ def validate(new):
     rng = {"start_seconds": (0.2, 30), "stop_blank_seconds": (3, 600), "min_keep_seconds": (0, 3600),
            "max_record_minutes": (0, 1000), "blank_tolerance": (4, 80), "blank_fraction": (0.5, 0.999),
            "record_quality": (14, 30), "loudness_target": (-30, -8), "output_height": (240, 1080),
-           "chapter_sensitivity": (3, 60), "date_scan_every": (1, 30), "cloud_budget_gb": (1, 10000), "process_threads": (1, 64), "web_port": (1024, 65535)}
+           "chapter_sensitivity": (3, 60), "date_scan_every": (1, 30), "cloud_budget_gb": (1, 10000), "cloud_denoise": (0.0, 1.0), "process_threads": (1, 64), "web_port": (1024, 65535)}
     for k, (lo, hi) in rng.items():
         if not lo <= cfg[k] <= hi:
             errors[k] = f"must be between {lo} and {hi}"

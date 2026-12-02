@@ -26,6 +26,8 @@ MODELS = {   # Real-ESRGAN compact models (SRVGGNetCompact, native 4x)
     "realesr-animevideov3": ("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth", 16),
     "realesr-general-x4v3": ("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth", 32),
 }
+# denoising twin of realesr-general-x4v3; the two are blended by the "denoise" strength (0 = none, 1 = most)
+WDN_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth"
 CHUNK_SECONDS = int(os.environ.get("TAPECAP_CHUNK", 60))
 BATCH = 4
 
@@ -48,6 +50,21 @@ def probe(path):
 
 # ---------------------------------------------------------------- enhance --
 ENHANCE_STRENGTH = {"off": 0.0, "light": 0.5, "medium": 0.8, "strong": 1.1}
+
+
+def despeckle(torch, F, x, thr_luma=0.18, thr_chroma=0.12):
+    """Remove isolated bright/dark specks (tape dropouts, edge 'sparkle'): a pixel that differs
+    from the median of its 3x3 neighbourhood by more than the threshold takes the median value.
+    Everything else (edges, text, texture) is untouched."""
+    N, C, H, W = x.shape
+    xf = x.float()
+    pad = F.pad(xf, (1, 1, 1, 1), mode="replicate")
+    med = F.unfold(pad, 3).view(N, C, 9, H, W).median(dim=2).values
+    thr = torch.tensor([thr_luma, thr_chroma, thr_chroma], device=x.device).view(1, 3, 1, 1)
+    # judge on brightness so colour noise alone doesn't trigger it
+    lum, lmed = xf.mean(1, keepdim=True), med.mean(1, keepdim=True)
+    spk = (lum - lmed).abs() > thr[:, :1]
+    return torch.where(spk, med, xf).to(x.dtype)
 
 
 class Enhancer:
@@ -126,9 +143,10 @@ class Enhancer:
 
 # ------------------------------------------------------------------ model --
 class Upscaler:
-    def __init__(self, model, fake=False):
+    def __init__(self, model, fake=False, denoise=0.0):
         self.fake = fake
         self.enhancer = None
+        self.despeckle = True
         if fake:
             try:
                 import torch
@@ -166,6 +184,14 @@ class Upscaler:
             urllib.request.urlretrieve(url, path)
         sd = torch.load(path, map_location="cpu")
         sd = sd.get("params_ema", sd.get("params", sd))
+        if model == "realesr-general-x4v3" and denoise > 0:
+            wpath = os.path.join("/tmp", os.path.basename(WDN_URL))
+            if not os.path.exists(wpath):
+                urllib.request.urlretrieve(WDN_URL, wpath)
+            wd = torch.load(wpath, map_location="cpu")
+            wd = wd.get("params_ema", wd.get("params", wd))
+            sd = {k: (1 - denoise) * sd[k] + denoise * wd[k] for k in sd}
+            log(f"denoise strength {denoise}")
         self.dev = "cuda" if torch.cuda.is_available() else "cpu"
         net = SRVGGNetCompact(num_conv)
         net.load_state_dict(sd, strict=True)
@@ -180,10 +206,14 @@ class Upscaler:
 
     def __call__(self, frames, tw, th):
         """frames: uint8 array (N, H, W, 3) -> uint8 (N, th, tw, 3)."""
-        if self.fake and self.enhancer:
+        if self.fake and getattr(self, "torch", None) and (self.enhancer or self.despeckle):
             torch = self.torch
             x = torch.from_numpy(np.array(frames)).permute(0, 3, 1, 2).float() / 255.0
-            frames = (self.enhancer(x).clamp(0, 1) * 255).round().byte().permute(0, 2, 3, 1).numpy()
+            if self.despeckle:
+                x = despeckle(torch, self.F, x)
+            if self.enhancer:
+                x = self.enhancer(x)
+            frames = (x.clamp(0, 1) * 255).round().byte().permute(0, 2, 3, 1).numpy()
         if self.fake:
             ys = (np.arange(th) * frames.shape[1] // th)
             xs = (np.arange(tw) * frames.shape[2] // tw)
@@ -192,6 +222,8 @@ class Upscaler:
         with torch.no_grad():
             x = torch.from_numpy(np.array(frames)).to(self.dev).permute(0, 3, 1, 2)   # writable copy
             x = (x.half() if self.dev == "cuda" else x.float()) / 255.0
+            if self.despeckle:
+                x = despeckle(torch, F, x)
             if self.enhancer:
                 x = self.enhancer(x)
             y = self.net(x)
@@ -326,19 +358,22 @@ def main():
         log(f"{len(todo)} tape(s) to upscale:", ", ".join(os.path.basename(f) for f in todo))
         src = todo[0]
         name = os.path.basename(src)
-        job = {"factor": 2, "model": "realesr-animevideov3", "enhance": "medium"}
+        job = {"factor": 2, "model": "realesr-animevideov3", "enhance": "medium", "despeckle": True, "denoise": 0.5}
         try:
             job.update(json.load(open(src[:-4] + ".json")))
         except (OSError, ValueError):
             pass
         model = job["model"] if job["model"] in MODELS else "realesr-animevideov3"
-        if model not in ups:
-            ups[model] = Upscaler(model, fake=a.fake)
-        ups[model].set_enhance(job.get("enhance", "medium"))
+        dn = float(job.get("denoise", 0.5)) if model == "realesr-general-x4v3" else 0.0
+        key = (model, round(dn, 2))
+        if key not in ups:
+            ups[key] = Upscaler(model, fake=a.fake, denoise=dn)
+        ups[key].set_enhance(job.get("enhance", "medium"))
+        ups[key].despeckle = bool(job.get("despeckle", True))
         log(f"Upscaling {name} ({job['factor']}x, {model}, enhance: {job.get('enhance', 'medium')})")
         publish(state="upscaling", tape=name, pct=0, eta_min=None, fps=None)
         t0 = time.time()
-        upscale_tape(src, os.path.join(outdir, name), os.path.join(a.base, "work", name[:-4]), ups[model],
+        upscale_tape(src, os.path.join(outdir, name), os.path.join(a.base, "work", name[:-4]), ups[key],
                      int(job["factor"]))
         done_names.add(name)
         log(f"✅ {name} done in {(time.time() - t0) / 60:.0f} min – TapeCap will download it automatically")

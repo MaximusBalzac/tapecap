@@ -7,12 +7,21 @@ keeping the original's audio, subtitles, chapters and title. TapeCap downloads t
 Resumable: the video is done in 60-second chunks saved to <base>/work/<name>/ on Drive, so if
 the Colab session ends, running again continues from the next chunk.
 
+Full processing ("process" mode in TapeCap): raw captures in <base>/to_process/<name>.mp4
+(+ <name>.json with TapeCap's settings) go through the complete TapeCap processor – the same
+code the capture computer runs (date stamp, crop, chapters, transcription on the GPU,
+stabilizing, sound clean-up, contact sheet) – and are then upscaled here. Results are saved to
+<base>/processed/<name>/<title>/ and <base>/processed/<name>/result.json (written last).
+Needs the whole TapeCap repository (this file's parent folder), not just this script.
+
     python tapecap_upscale.py --base "/content/drive/MyDrive/TapeCap"
     python tapecap_upscale.py --base /tmp/test --fake      # test without a GPU (plain scaling)
 """
 import argparse
+import copy
 import glob
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -250,7 +259,7 @@ def publish(**kw):
         pass
 
 
-def upscale_tape(src, out, work, up, factor):
+def upscale_tape(src, out, work, up, factor, progress=None, label=None):
     info = probe(src)
     w, h, fps, fps_str = info["w"], info["h"], info["fps"], info["fps_str"]
     tw, th = w * factor, h * factor
@@ -291,8 +300,10 @@ def upscale_tape(src, out, work, up, factor):
         left = sum(1 for j in range(k + 1, chunks) if not os.path.exists(os.path.join(work, f"seg_{j:05d}.mp4")))
         eta = left * per / max(rate, 0.1) / 60
         log(f"  chunk {k + 1}/{chunks}  {rate:.1f} frames/s  ~{eta:.0f} min left")
-        publish(state="upscaling", tape=os.path.basename(src), pct=round(100 * (chunks - left) / chunks, 1),
+        publish(state="upscaling", tape=label or os.path.basename(src), pct=round(100 * (chunks - left) / chunks, 1),
                 eta_min=round(eta), fps=round(rate, 1))
+        if progress:
+            progress(100 * (chunks - left) / chunks)
     lst = os.path.join(work, "list.txt")
     with open(lst, "w") as f:
         for k in range(chunks):
@@ -309,12 +320,116 @@ def upscale_tape(src, out, work, up, factor):
     shutil.rmtree(work, ignore_errors=True)
 
 
+# ------------------------------------------------- full processing (raw) --
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FFMPEG_STATIC = "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
+
+
+def can_process():
+    return os.path.isfile(os.path.join(REPO, "tapecap", "processor.py"))
+
+
+def ensure_ffmpeg():
+    """TapeCap's processing needs a few ffmpeg filters; fetch a full static ffmpeg if they're missing."""
+    need = ("vidstabdetect", "vidstabtransform", "scdet", "lut2", "loudnorm", "afftdn", "cropdetect", "drawtext")
+
+    def missing():
+        try:
+            out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+        except OSError:
+            return list(need)
+        return [f for f in need if not re.search(rf"\s{f}\s", out)]
+    m = missing()
+    if not m:
+        return
+    log("ffmpeg here lacks", ", ".join(m), "– downloading a full ffmpeg build")
+    d = "/content/ffmpeg-static" if os.path.isdir("/content") else "/tmp/ffmpeg-static"
+    os.makedirs(d, exist_ok=True)
+    subprocess.run(f"wget -qO- {FFMPEG_STATIC} | tar xJ -C {d} --strip-components=1", shell=True, check=True)
+    os.environ["PATH"] = d + os.pathsep + os.environ["PATH"]
+    if missing():
+        raise RuntimeError("ffmpeg is missing filters: " + ", ".join(missing()))
+
+
+def process_raw(base, src, ups, fake=False):
+    """Run the whole TapeCap processor on a raw capture, then upscale. Returns result dict."""
+    name = os.path.basename(src)
+    stem = name[:-4]
+    job = {"factor": 2, "model": "realesr-animevideov3", "enhance": "medium", "despeckle": True, "denoise": 0.5,
+           "settings": {}}
+    try:
+        job.update(json.load(open(src[:-4] + ".json")))
+    except (OSError, ValueError):
+        pass
+    ensure_ffmpeg()
+    if REPO not in sys.path:
+        sys.path.insert(0, REPO)
+    os.environ.setdefault("TAPECAP_STATE", "/tmp/tapecap_state")
+    from tapecap import config, processor
+    cuda = False
+    try:
+        import torch
+        cuda = torch.cuda.is_available()
+    except ImportError:
+        pass
+    cfg = copy.deepcopy(config.DEFAULTS)
+    cfg.update({k: v for k, v in job["settings"].items() if k in cfg})
+    lib = os.path.join(base, "processed", stem)
+    cfg.update(originals_dir=os.path.dirname(src), library_dir=lib, work_dir=os.path.join(base, "work"),
+               upscale="off", cloud_upscale="off", notify="off", process_threads=os.cpu_count() or 2,
+               whisper_device="cuda" if cuda else "cpu")
+    os.makedirs(lib, exist_ok=True)
+    processor.notify = lambda *a, **k: None          # the capture computer notifies when it installs it
+    factor = int(job.get("factor", 2))
+
+    orig_set, last = processor.Status.set, {"t": 0, "step": None}
+
+    def set_(self, force=True, **kw):                 # mirror progress to <base>/status.json
+        orig_set(self, force, **kw)
+        d = self.d
+        if d.get("step") and d["step"] != "Upscaling (AI)" and \
+                (d["step"] != last["step"] or time.time() - last["t"] > 30):
+            last.update(t=time.time(), step=d["step"])
+            publish(state="processing", tape=name, step=d["step"], pct=d.get("step_pct"))
+    processor.Status.set = set_
+
+    def upscaler(sd, out, progress):
+        model = job["model"] if job["model"] in MODELS else "realesr-animevideov3"
+        dn = float(job.get("denoise", 0.5)) if model == "realesr-general-x4v3" else 0.0
+        key = (model, round(dn, 2))
+        if key not in ups:
+            ups[key] = Upscaler(model, fake=fake, denoise=dn)
+        ups[key].set_enhance(job.get("enhance", "medium"))
+        ups[key].despeckle = bool(job.get("despeckle", True))
+        log(f"Upscaling {name} ({factor}x, {model}, enhance: {job.get('enhance', 'medium')})")
+        upscale_tape(sd, out, os.path.join(base, "work", "up_" + stem), ups[key], factor, progress, label=name)
+
+    log(f"Processing {name} (whisper on {'GPU' if cuda else 'CPU'})")
+    try:
+        processor.process(name, cfg, upscaler=upscaler)
+    finally:
+        processor.Status.set = orig_set
+    entry = json.load(open(os.path.join(lib, ".processed.json")))[name]
+    title = entry["title"]
+    folder = os.path.join(lib, title)
+    info = open(os.path.join(folder, "info.txt")).read() if os.path.exists(os.path.join(folder, "info.txt")) else ""
+    speech = re.search(r"Speech:\s+(\d+)", info)
+    res = {"name": name, "title": title, "files": sorted(os.listdir(folder)), "factor": factor,
+           "chapters": len(re.findall(r"^\s+\d+\. ", info, re.M)), "speech": int(speech.group(1)) if speech else 0,
+           "entry": {k: entry.get(k) for k in ("filmed", "minutes", "upscaled")}}
+    with open(os.path.join(lib, "result.json.part"), "w") as f:
+        json.dump(res, f)
+    os.replace(os.path.join(lib, "result.json.part"), os.path.join(lib, "result.json"))   # TapeCap waits for this
+    return res
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="/content/drive/MyDrive/TapeCap")
     ap.add_argument("--fake", action="store_true", help="no AI model, plain scaling (for testing)")
     a = ap.parse_args()
     inbox, outdir = os.path.join(a.base, "to_upscale"), os.path.join(a.base, "upscaled")
+    raw_in, failed_dir = os.path.join(a.base, "to_process"), os.path.join(a.base, "failed")
     STATUS["path"] = os.path.join(a.base, "status.json")
     os.makedirs(inbox, exist_ok=True)
     os.makedirs(outdir, exist_ok=True)
@@ -324,6 +439,16 @@ def main():
         return sorted(f for f in glob.glob(os.path.join(inbox, "*.mp4"))
                       if not os.path.exists(os.path.join(outdir, os.path.basename(f)))
                       and os.path.basename(f) not in done_names)
+
+    def waiting_raw():
+        out = []
+        for f in sorted(glob.glob(os.path.join(raw_in, "*.mp4"))):
+            stem = os.path.basename(f)[:-4]
+            if os.path.basename(f) in done_names or os.path.exists(os.path.join(failed_dir, stem + ".json")) \
+                    or os.path.exists(os.path.join(a.base, "processed", stem, "result.json")):
+                continue
+            out.append(f)
+        return out
 
     def still_coming():
         """Tapes TapeCap says it is still uploading (incoming.json, refreshed by TapeCap)."""
@@ -339,12 +464,18 @@ def main():
 
     idle_since = None
     while True:
-        todo = waiting()
+        raw = waiting_raw()
+        if raw and not can_process():
+            log("⚠️ Tapes are waiting for full processing, but only the upscaler was downloaded. Open the notebook "
+                "again from TapeCap's Colab link (it fetches the whole TapeCap code) and Run all.")
+            raw = []
+        todo = raw + waiting()
         if not todo:
             coming = still_coming()
             if not coming:
                 if not done_names:
-                    log("Nothing to upscale – TapeCap hasn't put any tapes in Google Drive yet (TapeCap/to_upscale).")
+                    log("Nothing to do – TapeCap hasn't put any tapes in Google Drive yet "
+                        "(TapeCap/to_upscale or TapeCap/to_process).")
                 break
             idle_since = idle_since or time.time()
             if time.time() - idle_since > 90 * 60:
@@ -355,9 +486,24 @@ def main():
             time.sleep(int(os.environ.get("TAPECAP_POLL", 120)))
             continue
         idle_since = None
-        log(f"{len(todo)} tape(s) to upscale:", ", ".join(os.path.basename(f) for f in todo))
+        log(f"{len(todo)} tape(s) waiting:", ", ".join(os.path.basename(f) for f in todo))
         src = todo[0]
         name = os.path.basename(src)
+        if raw and src == raw[0]:
+            t0 = time.time()
+            try:
+                res = process_raw(a.base, src, ups, fake=a.fake)
+                log(f"✅ {name} processed in {(time.time() - t0) / 60:.0f} min as {res['title']} – "
+                    "TapeCap will download it automatically")
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                os.makedirs(failed_dir, exist_ok=True)
+                with open(os.path.join(failed_dir, name[:-4] + ".json"), "w") as f:
+                    json.dump({"error": f"{type(e).__name__}: {e}"[:500]}, f)
+                log(f"❌ {name} failed: {e}")
+            done_names.add(name)
+            continue
         job = {"factor": 2, "model": "realesr-animevideov3", "enhance": "medium", "despeckle": True, "denoise": 0.5}
         try:
             job.update(json.load(open(src[:-4] + ".json")))

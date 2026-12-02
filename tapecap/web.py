@@ -72,6 +72,7 @@ def library(cfg):
     done = read_json(state_path(cfg), {})
     failed = read_json(FAILED, {})
     proc = read_json(STATUS, {})
+    jobs = cloud.raw_jobs(cfg)
     origs = originals_index(cfg)
     by_folder = {os.path.basename(e.get("folder", "")): n for n, e in done.items() if e.get("folder")}
     items = []
@@ -114,6 +115,10 @@ def library(cfg):
               "filmed": [], "original": f, "original_path": rel}
         if f == proc.get("tape") and proc.get("state") == "working":
             it["status"] = "processing"
+        elif f in jobs:                     # being processed in Colab
+            it["cloud"] = jobs[f]["state"]
+            it["cloud_error"] = jobs[f].get("error")
+            it["status"] = "queued" if jobs[f]["state"] == "queued" else "processing"
         elif f in failed:
             it["status"], it["error"] = "failed", failed[f].get("error", "")
         elif f in done:
@@ -214,7 +219,8 @@ class Handler(BaseHTTPRequestHandler):
                                "transfer": st["processor"].get("cloud"),
                                "remote": read_json(os.path.join(config.STATE_DIR, "cloud_remote.json"), {}),
                                "waiting": [os.path.basename(e.get("folder", n)) for n, e in done.items()
-                                           if e.get("cloud") == "uploaded"]}
+                                           if e.get("cloud") == "uploaded"] +
+                                          [n for n, j in cloud.raw_jobs(cfg).items() if j.get("state") == "uploaded"]}
             return self._json(st)
         if path == "/api/preview.png":
             png = self.capture.preview_png()
@@ -310,6 +316,7 @@ class Handler(BaseHTTPRequestHandler):
             st = read_json(state_path(cfg), {})
             st.pop(name, None)
             write_json(state_path(cfg), st)
+            cloud.cancel_raw(cfg, name)              # it goes through the normal queue again
             f = read_json(FAILED, {})
             f.pop(name, None)
             write_json(FAILED, f)

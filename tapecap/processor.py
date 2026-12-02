@@ -191,10 +191,21 @@ def transcribe(src, dur, cfg):
     if p.returncode != 0 or not p.stdout:
         return []
     audio = np.frombuffer(p.stdout, np.float32)
-    if _whisper is None or _whisper[0] != cfg["whisper_model"]:
+    # cache key includes the thread count, so a settings change applies from the next tape
+    dev = cfg.get("whisper_device", "cpu")          # "cuda" when processing runs on Colab
+    key = (cfg["whisper_model"], cfg["process_threads"], dev)
+    if _whisper is None or _whisper[0] != key:
         from faster_whisper import WhisperModel
-        _whisper = (cfg["whisper_model"], WhisperModel(cfg["whisper_model"], device="cpu",
-                                                       compute_type="int8", cpu_threads=cfg["process_threads"]))
+        try:
+            model = WhisperModel(cfg["whisper_model"], device=dev, compute_type="float16" if dev == "cuda" else "int8",
+                                 cpu_threads=cfg["process_threads"])
+        except Exception as e:
+            if dev == "cpu":
+                raise
+            log(f"  Whisper on {dev} unavailable ({e}); using the CPU")
+            model = WhisperModel(cfg["whisper_model"], device="cpu", compute_type="int8",
+                                 cpu_threads=cfg["process_threads"])
+        _whisper = (key, model)
     # English-only models must be told "en"; multilingual ones auto-detect when language is blank
     lang = "en" if cfg["whisper_model"].endswith(".en") else (cfg["language"] or None)
     segs, _ = _whisper[1].transcribe(audio, language=lang, vad_filter=True, condition_on_previous_text=False)
@@ -311,7 +322,9 @@ def mark_done(cfg, name, entry):
     write_json(state_path(cfg), st)
 
 
-def process(name, cfg):
+def process(name, cfg, upscaler=None):
+    """upscaler: optional fn(src_mp4, out_mp4, progress) that replaces the local GPU upscaler
+    (used when this runs on Colab)."""
     global STEPS
     src = find_original(cfg, name)
     stem = name[:-4]
@@ -329,7 +342,7 @@ def process(name, cfg):
     t0 = time.time()
     info = probe(src)
     dur = info["duration"]
-    gpu_ids, why = devices.upscale_plan(cfg)
+    gpu_ids, why = (["cloud"], "") if upscaler else devices.upscale_plan(cfg)
     do_dates = cfg["date_scan"] and datestamp.available()
     STEPS = [("Reading date stamp", 12 if do_dates else 0), ("Checking picture edges", 1), ("Finding chapters", 4), ("Transcribing speech", 25 if cfg["transcribe"] else 0),
              ("Making contact sheet", 1), ("Measuring camera shake", 15 if cfg["stabilize"] != "off" else 0),
@@ -385,8 +398,11 @@ def process(name, cfg):
         step("Upscaling (AI)")
         hd = os.path.join(work, stem + "_HD.mp4")
         if not os.path.exists(hd):
-            upscale(std, hd + ".tmp", probe(std), cfg, devices.find_upscaler(cfg), gpu_ids, work,
-                    run, lambda p: step("Upscaling (AI)", p))
+            if upscaler:
+                upscaler(std, hd + ".tmp", lambda p: step("Upscaling (AI)", p))
+            else:
+                upscale(std, hd + ".tmp", probe(std), cfg, devices.find_upscaler(cfg), gpu_ids, work,
+                        run, lambda p: step("Upscaling (AI)", p))
             os.replace(hd + ".tmp", hd)
         final, upscaled = hd, True
 
@@ -426,7 +442,7 @@ def process(name, cfg):
     mins = (time.time() - t0) / 60
     mark_done(cfg, name, {"folder": dest, "title": fname, "done": time.strftime("%Y-%m-%d %H:%M"),
                           "minutes": round(mins, 1), "upscaled": upscaled, "filmed": filmed,
-                          **({"cloud": "queued"} if cfg["cloud_upscale"] == "all" and not upscaled else {})})
+                          **({"cloud": "queued"} if cfg["cloud_upscale"] in ("all", "process") and not upscaled else {})})
     log(f"Done in {mins:.1f} min -> {dest}")
     status.set(last={"tape": name, "done": time.strftime("%Y-%m-%d %H:%M"), "ok": True})
     notify(cfg, f"✅ Tape processed: {fname}\n"
@@ -445,7 +461,8 @@ def pending(cfg):
     for root, dirs, files in os.walk(cfg["originals_dir"]):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         names.update(f for f in files if pat.fullmatch(f))
-    return sorted(n for n in names if n not in done and n not in failed)
+    in_cloud = cloud.raw_jobs(cfg)                   # handed to Colab for processing
+    return sorted(n for n in names if n not in done and n not in failed and n not in in_cloud)
 
 
 def main():
@@ -470,8 +487,8 @@ def main():
             except Exception as e:
                 log(f"Cloud sync error: {e}")
             for _ in range(60):
-                if not running:
-                    break
+                if not running or os.path.exists(os.path.join(config.STATE_DIR, "cloud_now")):
+                    break                       # a new request: sync straight away
                 time.sleep(1)
     threading.Thread(target=cloud_loop, daemon=True, name="cloud").start()
     while running:
@@ -485,6 +502,12 @@ def main():
             queue = []
         status.set(state="idle" if not queue else "working", tape=None, step=None, pct=0,
                    step_pct=0, queue=queue)
+        if queue and cloud.process_in_cloud(cfg):
+            for name in queue:                   # Colab does all the processing: just hand them over
+                cloud.queue_raw(cfg, name)
+                log(f"Cloud: {name} will be processed in Colab")
+            cloud.poke()
+            continue
         for name in queue[:1]:
             status.set(queue=queue[1:])
             try:

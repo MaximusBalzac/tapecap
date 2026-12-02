@@ -61,6 +61,7 @@ DEFAULTS = {
     "keep_standard_version": True,   # keep the non-upscaled copy too
     # --- cloud upscaling (Google Colab / Google Cloud) --------------------
     "cloud_upscale": "off",          # off | selected (Library button) | all (every new tape)
+                                     # | process (upload right after capture; Colab does ALL processing)
     "cloud_upscale_backend": "colab",  # colab (Google Drive + notebook) | gcloud (Cloud Run L4 job)
     "cloud_remote": "gdrive",        # rclone remote name (Drive for colab, GCS for gcloud)
     "cloud_path": "TapeCap",         # folder on that remote (gcloud: <bucket>/TapeCap)
@@ -94,7 +95,7 @@ CHOICES = {
     "upscale_model": ["realesr-animevideov3", "realesrgan-x4plus", "realesrgan-x4plus-anime"],
     "notify": ["off", "hermes"],
     "date_order": ["MDY", "DMY"],
-    "cloud_upscale": ["off", "selected", "all"],
+    "cloud_upscale": ["off", "selected", "all", "process"],
     "cloud_upscale_backend": ["colab", "gcloud"],
     "cloud_model": ["realesr-animevideov3", "realesr-general-x4v3"],
     "cloud_enhance": ["off", "light", "medium", "strong"],

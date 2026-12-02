@@ -130,10 +130,10 @@ async function refresh(){
     if ((c.waiting && c.waiting.length) || r.state === "waiting"){
       if (r.state === "waiting"){
         h += `<p>✨ Colab is running and waiting for the next upload to finish – keep the Colab tab open.</p>`;
-      } else if (r.state === "upscaling" && r.tape){
+      } else if ((r.state === "upscaling" || r.state === "processing") && r.tape){
         const upd = /Z$|[+-]\d\d:?\d\d$/.test(r.updated || "") ? r.updated : (r.updated || "") + "Z";   // cloud clocks are UTC
         const age = Math.max(0, (Date.now() - new Date(upd).getTime()) / 60000);
-        h += `<p><b>✨ Upscaling in ${c.backend === "gcloud" ? "Google Cloud" : "Colab"}: ${esc(r.tape)}</b></p>
+        h += `<p><b>✨ ${r.state === "processing" ? esc(r.step || "Processing") : "Upscaling"} in ${c.backend === "gcloud" ? "Google Cloud" : "Colab"}: ${esc(r.tape)}</b></p>
           <div class="bar"><i style="width:${r.pct||0}%"></i></div>
           <div class="small mute">${(r.pct||0).toFixed(0)}%${r.eta_min != null ? " · about " + r.eta_min + " min left" : ""}${r.fps ? " · " + r.fps + " frames/s" : ""} · updated ${Math.round(age)} min ago${age > 15 ? " – the Colab session may have stopped; open it and Run all again" : ""}</div>`;
       } else {
@@ -271,7 +271,7 @@ const SECTIONS = [
   ["date_scan_every","Check a frame every (s)","number","Smaller = finds very short stamps, but slower."],
  ]],
  ["Cloud upscaling (Google)", [
-  ["cloud_upscale","Cloud upscaling","select","off · selected = only tapes you pick in the Library (☁️ button) · all = every new tape. Uploads go to YOUR Google storage and are deleted afterwards."],
+  ["cloud_upscale","Cloud upscaling","select","off · selected = only tapes you pick in the Library (☁️ button) · all = every new tape · process = upload each tape as soon as capture finishes and let Colab do ALL the processing (date stamp, chapters, subtitles, stabilizing, upscaling) – this computer only captures and downloads the result (colab only). Uploads go to YOUR Google storage and are deleted afterwards."],
   ["cloud_upscale_backend","Where","select","colab = Google Drive + the TapeCap Colab notebook on the free T4 GPU – you press Run (free). gcloud = Google Cloud Run L4 job, fully automatic but PAID per use (needs billing; set up with cloud/deploy_gcloud.sh)."],
   ["cloud_remote","rclone remote","text","Name of the rclone remote: your Google Drive (colab) or Cloud Storage (gcloud). Set it up once with: rclone config"],
   ["cloud_path","Cloud folder","text","Folder on that remote. colab: TapeCap  ·  gcloud: <bucket>/TapeCap"],

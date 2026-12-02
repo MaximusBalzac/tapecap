@@ -6,12 +6,13 @@ import re
 import shutil
 import socket
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import cloud, config, devices, editor
+from . import cleanup, cloud, config, devices, editor
 from .notify import hermes_path
-from .processor import CANCEL, FAILED, STATUS, state_path
+from .processor import CANCEL, FAILED, STATUS, cut_tape, extract_sections, state_path
 from .util import disk_free, read_json, write_json
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -113,7 +114,14 @@ def library(cfg):
             continue
         it = {"name": f[:-4], "folder": None, "files": [], "length": "", "picture": "", "size": 0,
               "filmed": [], "original": f, "original_path": rel}
-        if f == proc.get("tape") and proc.get("state") == "working":
+        try:
+            it["original_size"] = os.path.getsize(os.path.join(cfg["originals_dir"], rel))
+        except OSError:
+            pass
+        if f in CUTTING:
+            it["status"] = "processing"
+            it["cutting"] = True
+        elif f == proc.get("tape") and proc.get("state") == "working":
             it["status"] = "processing"
         elif f in jobs:                     # being processed in Colab
             it["cloud"] = jobs[f]["state"]
@@ -128,6 +136,46 @@ def library(cfg):
         items.append(it)
     # newest capture first (capture name is the part after an optional filmed-date prefix)
     return sorted(items, key=lambda i: (i["original"] or i["name"]), reverse=True)
+
+
+CUTTING = set()                       # originals being cut into parts right now
+
+
+def _cut(cfg, name, n, event):
+    """Cut an unprocessed original into n parts (button in the Library), in the background.
+    While cutting, a temporary entry in failed.json (written by the handler) keeps the processor away."""
+    try:
+        parts = cut_tape(cfg, name, n, "from the Library", show=False)
+        event(f"✂️ Cut {name} into {len(parts)} parts – they are processed as tapes of their own")
+        f = read_json(FAILED, {})
+        f.pop(name, None)                    # the first part keeps the original's name
+    except Exception as e:
+        event(f"✂️ Could not cut {name}: {e}")
+        f = read_json(FAILED, {})
+        old = f.get(name, {})
+        if old.get("error") == "Being cut into parts":
+            f[name] = {"error": f"Could not cut into parts: {str(e)[:300]}", "time": time.strftime("%Y-%m-%d %H:%M")}
+    finally:
+        CUTTING.discard(name)
+    write_json(FAILED, f)
+
+
+def _sections(cfg, name, secs, event, whole_done):
+    """Copy the chosen sections out of an original as new tapes (🎯 Pick sections), in the background."""
+    f = None
+    try:
+        names = extract_sections(cfg, name, secs)
+        event(f"🎯 {len(names)} section(s) of {name} sent for processing: {', '.join(n[:-4] for n in names)}")
+        msg = f"Not processed whole – {len(names)} section(s) sent for processing. Retry processes the whole tape."
+    except Exception as e:
+        event(f"🎯 Could not copy the sections of {name}: {e}")
+        msg = f"Could not copy the sections out: {str(e)[:300]}"
+    finally:
+        CUTTING.discard(name)
+    if not whole_done:                       # keep the whole tape out of the queue (Retry still works)
+        f = read_json(FAILED, {})
+        f[name] = {"error": msg, "time": time.strftime("%Y-%m-%d %H:%M")}
+        write_json(FAILED, f)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -254,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(editor.filmstrip(cfg, q.get("folder", [""])[0]))
             except Exception as e:
                 return self._json({"error": str(e)}, 404)
+        if path == "/api/cleanup":
+            return self._json(cleanup.uncut(cfg))
         if path == "/api/trash":
             editor.purge_trash(cfg)
             return self._json(editor.trash_list(cfg))
@@ -346,6 +396,52 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "name": editor.restore(cfg, data.get("id", ""))})
             except Exception as e:
                 return self._json({"ok": False, "error": str(e)}, 400)
+        if path == "/api/cut":
+            name = os.path.basename(data.get("name", ""))
+            try:
+                n = int(data.get("parts", 0))
+            except (TypeError, ValueError):
+                n = 0
+            proc = read_json(STATUS, {})
+            if name not in originals_index(cfg):
+                return self._json({"ok": False, "error": "original not found"}, 404)
+            if name in read_json(state_path(cfg), {}):
+                return self._json({"ok": False, "error": "this tape is already processed – use ✂️ Edit in the Library to split the finished video"}, 400)
+            if name in cloud.raw_jobs(cfg) or name in CUTTING or (proc.get("tape") == name and proc.get("state") == "working"):
+                return self._json({"ok": False, "error": "this tape is busy (processing, uploading or being cut)"}, 409)
+            if not 2 <= n <= 50:
+                return self._json({"ok": False, "error": "choose 2 to 50 parts"}, 400)
+            CUTTING.add(name)
+            f = read_json(FAILED, {})                # keeps the processor away until the cut is done
+            f[name] = {"error": "Being cut into parts", "time": time.strftime("%Y-%m-%d %H:%M")}
+            write_json(FAILED, f)
+            threading.Thread(target=_cut, args=(cfg, name, n, self.capture.event), daemon=True).start()
+            return self._json({"ok": True})
+        if path == "/api/sections":
+            name = os.path.basename(data.get("name", ""))
+            try:
+                secs = [(float(a), float(b)) for a, b in data.get("sections") or []]
+            except (TypeError, ValueError):
+                secs = []
+            proc = read_json(STATUS, {})
+            if name not in originals_index(cfg):
+                return self._json({"ok": False, "error": "original not found"}, 404)
+            if name in cloud.raw_jobs(cfg) or name in CUTTING or (proc.get("tape") == name and proc.get("state") == "working"):
+                return self._json({"ok": False, "error": "this tape is busy (processing, uploading or being cut)"}, 409)
+            if not secs or len(secs) > 50 or any(b - a < 5 for a, b in secs):
+                return self._json({"ok": False, "error": "each section must be at least 5 seconds long"}, 400)
+            whole_done = name in read_json(state_path(cfg), {})
+            CUTTING.add(name)
+            if not whole_done:                       # keep the processor away from the whole tape
+                f = read_json(FAILED, {})
+                f[name] = {"error": "Copying sections out", "time": time.strftime("%Y-%m-%d %H:%M")}
+                write_json(FAILED, f)
+            threading.Thread(target=_sections, args=(cfg, name, secs, self.capture.event, whole_done),
+                             daemon=True).start()
+            return self._json({"ok": True})
+        if path == "/api/cleanup":
+            n, freed = cleanup.clean(cfg)
+            return self._json({"ok": True, "deleted": n, "freed": freed})
         if path == "/api/cloud_upscale":
             name = os.path.basename(data.get("name", ""))
             ok = cloud.cancel(cfg, name) if data.get("action") == "cancel" else cloud.queue(cfg, name)

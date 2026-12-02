@@ -133,6 +133,14 @@ Add `?download` to any `/files/…` URL to get a "save as" download. Paths are c
 | `POST /api/delete {"folder", "original": false}` | Move to Recently deleted (optionally with the original recording) |
 | `GET /api/trash` · `POST /api/restore {"id"}` | List / restore recently deleted tapes |
 
+## Cutting and sections (originals)
+
+| Request | Does |
+|---|---|
+| `POST /api/sections {"name": "<original>.mp4", "sections": [[start_s, end_s], …]}` | 🎯 Pick sections: copy each section (at least 5 s; stream copy, so it may start a few seconds early at the previous keyframe) out as a new capture named by the time it was recorded. Each is processed like a new tape. An unprocessed original is then kept out of the queue (shown as failed: "Not processed whole – …"; Retry processes it whole). |
+| `POST /api/cut {"name": "<original>.mp4", "parts": n}` | ✂️ Cut an unprocessed original into n equal parts (2–50), each a tape of its own. The uncut original moves to `.split/<name>_uncut.mp4`. |
+| `GET /api/cleanup` · `POST /api/cleanup` | 🧹 List uncut originals (with the state of each part) / delete those whose parts are all processed. |
+
 ## Examples
 
 ```bash

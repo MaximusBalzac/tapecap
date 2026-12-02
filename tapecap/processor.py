@@ -507,34 +507,49 @@ def pending(cfg):
 
 
 def split_for_cloud(cfg, name):
-    """Process mode: cut a capture bigger than cloud_split_gb into parts of about equal length
-    (stream copy, cut at keyframes) before it is uploaded. Each part gets a capture name shifted
-    by its start time (VHS_..._18-56-25 -> ..._18-56-25 + ..._19-41-10) so it is picked up as a
-    tape of its own; the uncut original moves to a hidden .split/ folder beside it as <name>_uncut.mp4.
-    Returns the part names, or None when the tape is left whole."""
+    """Process mode: cut a capture bigger than cloud_split_gb into parts under that size before
+    it is uploaded (see cut_tape). Returns the part names, or None when the tape is left whole."""
     limit = float(cfg.get("cloud_split_gb") or 0) * 1e9
-    src = find_original(cfg, name)
-    size = os.path.getsize(src)
+    size = os.path.getsize(find_original(cfg, name))
     if limit <= 0 or size <= limit:
         return None
+    n = math.ceil(size / (limit * 0.95))          # margin: cuts snap to the next keyframe
+    try:
+        return cut_tape(cfg, name, n, "before uploading")
+    except ValueError as e:                       # too short / no space / odd name: upload it whole
+        log(f"Not cutting {name}: {e}")
+        return None
+
+
+def cut_tape(cfg, name, n, why="", show=True):
+    """Cut an original capture into n parts of about equal length (stream copy, cut at keyframes).
+    Each part gets a capture name shifted by its start time (VHS_..._18-56-25 -> ..._18-56-25 +
+    ..._19-41-10) so it is picked up as a tape of its own; the uncut original moves to a hidden
+    .split/ folder beside it as <name>_uncut.mp4 (+ .json listing the parts, for the clean-up
+    button). Raises ValueError when the tape can't be cut."""
+    src = find_original(cfg, name)
+    if not os.path.exists(src):
+        raise ValueError("the original capture file is missing")
+    size = os.path.getsize(src)
     m = re.fullmatch(r"(.+)_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(_recovered)?\.mp4", name)
     if not m:
-        return None
+        raise ValueError("not a capture file name")
+    if not 2 <= n <= 50:
+        raise ValueError("choose 2 to 50 parts")
     folder = os.path.dirname(src)
     if shutil.disk_usage(folder).free < size * 1.1:
-        log(f"Not cutting {name}: not enough free disk space for the parts")
-        return None
+        raise ValueError(f"not enough free disk space (needs {size * 1.1 / 1e9:.1f} GB)")
     dur = probe(src)["duration"]
-    n = math.ceil(size / (limit * 0.95))          # margin: cuts snap to the next keyframe
     if dur < 60 * n:
-        return None
+        raise ValueError(f"too short for {n} parts of at least a minute")
     stem = name[:-4]
     hidden = os.path.join(folder, ".split")
     tmp = os.path.join(hidden, stem + ".parts")
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp)
-    log(f"Cutting {name} ({size / 1e9:.1f} GB) into {n} parts before uploading")
-    status.set(state="working", tape=name, step=f"Cutting into {n} parts for upload", pct=0, step_pct=0)
+    log(f"Cutting {name} ({size / 1e9:.1f} GB) into {n} parts {why}".rstrip())
+    if show:                                          # (not from the web server: the processor owns status)
+        status.set(state="working", tape=name, step=f"Cutting into {n} parts", pct=0, step_pct=0)
     try:
         cuts = ",".join(f"{dur * i / n:.3f}" for i in range(1, n))
         r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-nostdin", "-y", "-i", src,
@@ -563,12 +578,69 @@ def split_for_cloud(cfg, name):
         raise
     kept = os.path.join(hidden, stem + "_uncut.mp4")  # not a capture name, so never picked up again
     os.replace(src, kept)                             # (the first part reuses the original's name)
+    write_json(kept[:-4] + ".json", {"original": name, "parts": names, "size": size,
+                                     "cut": time.strftime("%Y-%m-%d %H:%M")})   # for the clean-up button
     for f, new in zip(parts, names):
         os.replace(os.path.join(tmp, f), os.path.join(folder, new))
     shutil.rmtree(tmp, ignore_errors=True)
     log(f"Cut {name} into {', '.join(names)}; original kept as {kept}")
-    notify(cfg, f"✂️ {name} was {size / 1e9:.1f} GB, so it was cut into {n} parts before uploading: "
+    notify(cfg, f"✂️ {name} ({size / 1e9:.1f} GB) was cut into {n} parts{' ' + why if why else ''}: "
                 + ", ".join(f"{x[:-4]} ({fmt_minutes(d)})" for x, d in zip(names, durs)))
+    return names
+
+
+def extract_sections(cfg, name, sections):
+    """Copy sections [(start s, end s), ...] of an original capture out as new captures of their
+    own (stream copy, so each starts at the keyframe at or just before its start – a few seconds
+    early at most). Each is named by the time that moment was recorded and is processed like any
+    new tape (in process mode: by Colab). The original itself is left alone. Returns the names."""
+    src = find_original(cfg, name)
+    if not os.path.exists(src):
+        raise ValueError("the original capture file is missing")
+    m = re.fullmatch(r"(.+)_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(_recovered)?\.mp4", name)
+    if not m:
+        raise ValueError("not a capture file name")
+    dur = probe(src)["duration"]
+    secs = sorted((max(0.0, float(a)), min(dur, float(b))) for a, b in sections)
+    if not secs or len(secs) > 50 or any(b - a < 5 for a, b in secs):
+        raise ValueError("each section must be at least 5 seconds long (1 to 50 sections)")
+    folder = os.path.dirname(src)
+    need = os.path.getsize(src) * sum(b - a for a, b in secs) / max(dur, 1) * 1.1
+    if shutil.disk_usage(folder).free < need:
+        raise ValueError(f"not enough free disk space (needs {need / 1e9:.1f} GB)")
+    taken = set(read_json(state_path(cfg), {})) | set(read_json(FAILED, {})) | set(cloud.raw_jobs(cfg))
+    start = time.mktime(time.strptime(m.group(2), "%Y-%m-%d_%H-%M-%S"))
+    tmp = os.path.join(folder, ".split", name[:-4] + ".sections")
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    made = []
+    try:
+        for i, (a, b) in enumerate(secs):
+            out = os.path.join(tmp, f"s{i:03d}.mp4")
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-nostdin", "-y", "-ss", f"{a:.3f}",
+                                "-i", src, "-t", f"{b - a:.3f}", "-map", "0", "-c", "copy",
+                                "-avoid_negative_ts", "make_zero", out],
+                               capture_output=True, text=True, timeout=3 * 3600)
+            if r.returncode != 0 or not os.path.exists(out):
+                raise RuntimeError((r.stderr or "").strip()[-300:] or "ffmpeg made no file")
+            t = int(start + a)
+            while True:                                # never clash with another capture
+                new = f"{m.group(1)}_{time.strftime('%Y-%m-%d_%H-%M-%S', time.localtime(t))}{m.group(3) or ''}.mp4"
+                if new != name and new not in taken and not os.path.exists(os.path.join(folder, new)):
+                    break
+                t += 1
+            taken.add(new)
+            made.append((out, new, b - a))
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    for out, new, _ in made:
+        os.replace(out, os.path.join(folder, new))
+    shutil.rmtree(tmp, ignore_errors=True)
+    names = [n for _, n, _ in made]
+    log(f"Copied {len(names)} section(s) of {name} out for processing: {', '.join(names)}")
+    notify(cfg, f"🎯 {len(names)} section(s) of {name} sent for processing: "
+                + ", ".join(f"{n[:-4]} ({fmt_minutes(d)})" for _, n, d in made))
     return names
 
 

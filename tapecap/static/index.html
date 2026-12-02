@@ -69,6 +69,7 @@ dialog .x{position:absolute;top:8px;right:8px}
 
 <section id="tab-library" hidden>
   <div class="card"><div class="tapes" id="tapes"></div><p class="mute" id="libEmpty" hidden>No tapes yet – play one and it will appear here.</p></div>
+  <div class="card" id="cleanup" hidden></div>
   <div class="card" id="trash" hidden></div>
 </section>
 
@@ -90,6 +91,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.da
 function show(t){ if (!["status","library","settings"].includes(t)) t = "status"; tab = t; history.replaceState(null, "", "#" + t); document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   ["status","library","settings"].forEach(x => $("#tab-"+x).hidden = x !== t);
   const ed = document.getElementById("tab-editor"); if (ed) ed.hidden = true;
+  const sx = document.getElementById("tab-sections"); if (sx) sx.hidden = true;
   if (t === "library") loadLibrary(); if (t === "settings") loadSettings(); }
 
 const STATES = {idle:"Waiting for a tape", recording:"Recording", saving:"Saving…", no_device:"No capture device",
@@ -120,7 +122,7 @@ async function refresh(){
   if (p.queue && p.queue.length) h += `<p class="small">Waiting: ${p.queue.map(esc).join(", ")}</p>`;
   if (p.last) h += `<p class="small mute">Last: ${esc(p.last.tape)} — ${p.last.ok ? "finished" : "failed: "+esc(p.last.error||"")} ${esc(p.last.done)}</p>`;
   $("#proc").innerHTML = h;
-  const c = s.cloud; $("#cloudCard").hidden = !c || !(c.transfer || Object.keys(c.counts || {}).some(k => k !== "done"));
+  const c = s.cloud; $("#cloudCard").hidden = !c;   // always shown when cloud is on (it holds the Colab link)
   if (c){
     let h = "";
     const tr = c.transfer;
@@ -142,14 +144,49 @@ async function refresh(){
       if (c.waiting && c.waiting.length) h += `<div class="small mute">In the cloud: ${c.waiting.map(esc).join(", ")}</div>`;
     }
     const q = (c.counts || {}).queued; if (q) h += `<p class="small">Waiting to upload: ${q}</p>`;
-    $("#cloud").innerHTML = h || `<span class="mute">Nothing in the cloud.</span>`;
+    const link = c.backend === "colab" ? `<p class="small">📓 <a href="${c.colab_url}" target="_blank">Open the Colab notebook</a> – choose the free <b>T4 GPU</b> and press <i>Run all</i>; keep the tab open.</p>` : "";
+    $("#cloud").innerHTML = (h || `<span class="mute">Nothing in the cloud.</span>`) + link;
   }
   $("#events").innerHTML = s.events.map(e => `<div><span class="mute">${esc(e.time.slice(5,16))}</span> ${esc(e.msg)}</div>`).join("");
 }
 async function stopRec(){ if (confirm("Stop recording now? The tape so far will be saved.")) await api("/api/stop", {}); }
 async function cancelJob(){ if (confirm("Cancel processing this tape? You can re-process it later from the Library.")) await api("/api/cancel", {}); }
 
+async function loadCleanup(){
+  let items; try { items = await api("/api/cleanup"); } catch(e) { return; }
+  const el = $("#cleanup"); el.hidden = !items.length;
+  if (!items.length) return;
+  const ready = items.filter(i => i.ready), bytes = ready.reduce((a, i) => a + i.size, 0);
+  el.innerHTML = `<h2>🧹 Clean up</h2><div class="small mute">Big tapes are cut into parts before uploading; the uncut original is kept until every part is in the Library.</div>` +
+    items.map(i => `<div class="ed-clip"><span class="t">${esc(i.name)} <span class="mute">· ${gb(i.size)} · ${i.ready ? "✅ all parts finished – safe to delete"
+      : i.parts.length ? "parts: " + i.parts.map(p => `${esc(p.name.replace(/\.mp4$/, ""))} (${esc(p.state)})`).join(", ") : "parts unknown – kept"}</span></span></div>`).join("") +
+    `<p><button class="b" ${ready.length ? "" : "disabled"} onclick="runCleanup(${ready.length}, ${bytes})">🧹 Delete ${ready.length} finished original${ready.length === 1 ? "" : "s"}${ready.length ? " (frees " + gb(bytes) + ")" : ""}</button></p>`;
+}
+async function runCleanup(n, bytes){
+  if (!confirm(`Delete ${n} uncut original${n === 1 ? "" : "s"} for good and free ${gb(bytes)}? Their parts stay in the Library, and the parts' own originals are kept.`)) return;
+  const r = await api("/api/cleanup", {});
+  alert(r.ok ? `Deleted ${r.deleted} – freed ${gb(r.freed)}.` : "Clean-up failed.");
+  loadCleanup();
+}
+
+async function cutTape(name, size){
+  const limit = (CFG && CFG.config && CFG.config.cloud_split_gb) || 5;
+  const sug = Math.max(2, Math.ceil(size / (limit * 0.95e9)));
+  const a = prompt(`Cut ${name} (${gb(size)}) into how many parts?\n\nThe parts are equal in length and each becomes a tape of its own, named by the time it was recorded. Nothing is re-encoded, so there's no quality loss. The uncut original is kept until you use 🧹 Clean up.`, sug);
+  if (a === null) return;
+  const n = parseInt(a, 10);
+  if (!(n >= 2 && n <= 50)) return alert("Choose 2 to 50 parts.");
+  const r = await api("/api/cut", {name, parts: n});
+  if (!r.ok) return alert("Couldn't cut it: " + r.error);
+  loadLibrary();
+  const t = setInterval(async () => {                 // refresh until the cut is done
+    const items = await api("/api/library");
+    if (!items.some(i => i.cutting)) { clearInterval(t); if (tab === "library") loadLibrary(); }
+  }, 5000);
+}
+
 async function loadLibrary(){
+  loadCleanup();
   if (window.loadTrash) loadTrash();
   const items = await api("/api/library");
   $("#libEmpty").hidden = items.length > 0;
@@ -173,6 +210,9 @@ async function loadLibrary(){
         ${t.status === "done" && t.folder ? `<button class="b" onclick="openEditor('${esc(t.folder)}')">✂️ Edit</button>` : ""}
         ${t.folder ? `<button class="b" onclick="deleteTape('${esc(t.folder)}', ${t.original_path ? "true" : "false"})">🗑 Delete</button>` : ""}
         ${cloudBtn(t)}
+        ${!t.folder && t.original && t.original_size > 1e9 && !["processing", "done"].includes(t.status) && !t.cloud ? `<button class="b" onclick="cutTape('${esc(t.original)}', ${t.original_size})">✂️ Cut into parts</button>` : ""}
+        ${t.cutting ? `<span class="tag processing">✂️ cutting into parts…</span>` : ""}
+        ${t.original_path && !t.cutting && t.status !== "processing" && !["queued", "uploading", "uploaded"].includes(t.cloud) ? `<button class="b" onclick="openSections('${esc(t.original)}', '${esc(t.original_path)}')">🎯 Pick sections</button>` : ""}
         ${t.original && t.status !== "processing" ? `<button class="b" onclick="reprocess('${esc(t.original)}')">${t.status === "failed" ? "Retry" : "Re-process"}</button>` : ""}
       </div></div>`;
   }).join("");
@@ -341,5 +381,6 @@ async function saveSettings(){
 window.START_HASH = location.hash; show(location.hash.startsWith("#edit=") ? "library" : location.hash.slice(1)); refresh(); setInterval(refresh, 1500);
 </script>
 <script src="/static/editor.js"></script>
+<script src="/static/sections.js"></script>
 </body>
 </html>

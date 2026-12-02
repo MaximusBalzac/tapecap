@@ -219,9 +219,21 @@ def _whisper_model(cfg):
 
 
 def transcribe(src, dur, cfg):
-    global current
     if not cfg["transcribe"] or not devices.whisper_available():
         return []
+    try:
+        return _transcribe(src, dur, cfg)
+    except RuntimeError as e:
+        # GPU (Colab) engine missing a CUDA library etc. – redo the subtitles on the CPU
+        if cfg.get("whisper_device", "cpu") == "cpu":
+            raise
+        log(f"  Whisper on {cfg['whisper_device']} failed ({e}); making the subtitles on the CPU")
+        cfg["whisper_device"] = "cpu"
+        return _transcribe(src, dur, cfg)
+
+
+def _transcribe(src, dur, cfg):
+    global current
     ac = audio_chain(cfg, final=False)
     p = current = subprocess.Popen(ff("-v", "error", "-i", src, "-vn", *(["-af", ac] if ac else []),
                                       "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"),

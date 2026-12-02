@@ -351,6 +351,64 @@ def ensure_ffmpeg():
         raise RuntimeError("ffmpeg is missing filters: " + ", ".join(missing()))
 
 
+_CUDA_LIBS = None
+
+
+def ensure_cuda_libs():
+    """faster-whisper's GPU engine (ctranslate2) needs the CUDA 12 cuBLAS and cuDNN 9 libraries.
+    Colab doesn't always have them on the loader path (or ships a newer CUDA): find them in the
+    pip "nvidia-*-cu12" packages – installing those if needed – and preload them, so the engine's
+    own dlopen("libcublas.so.12") succeeds. Returns True when GPU transcription can work."""
+    global _CUDA_LIBS
+    if _CUDA_LIBS is not None:
+        return _CUDA_LIBS
+    import ctypes
+    import site
+
+    def load(names):
+        for n in names:
+            ctypes.CDLL(n, mode=ctypes.RTLD_GLOBAL)
+
+    want = ["libcublasLt.so.12", "libcublas.so.12", "libcudnn.so.9"]
+    try:
+        load(want)
+        _CUDA_LIBS = True
+        return True
+    except OSError:
+        pass
+
+    def find():
+        roots = site.getsitepackages() + [site.getusersitepackages()]
+        hits = {}
+        for r in roots:
+            for pat in ("nvidia/cublas/lib/libcublas*.so.12", "nvidia/cudnn/lib/libcudnn*.so.9"):
+                for f in glob.glob(os.path.join(r, pat)):
+                    hits.setdefault(os.path.basename(f), f)
+        return hits
+    hits = find()
+    if "libcublas.so.12" not in hits or "libcudnn.so.9" not in hits:
+        log("CUDA 12 cuBLAS/cuDNN not found – installing them for GPU subtitles (about a minute)")
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"],
+                       check=False)
+        hits = find()
+    todo = sorted(hits, key=lambda n: ("Lt" not in n, "cublas" not in n, n == "libcudnn.so.9"))
+    for _ in range(3):                              # a few passes: some need another loaded first
+        for n in list(todo):
+            try:
+                load([hits[n]])
+                todo.remove(n)
+            except OSError:
+                pass
+    try:
+        load(want)                                  # by name now resolves to the preloaded copies
+        _CUDA_LIBS = True
+        log("CUDA 12 libraries ready for GPU subtitles")
+    except OSError as e:
+        log(f"GPU subtitles unavailable ({e}) – subtitles will be made on the CPU")
+        _CUDA_LIBS = False
+    return _CUDA_LIBS
+
+
 def process_raw(base, src, ups, fake=False):
     """Run the whole TapeCap processor on a raw capture, then upscale. Returns result dict."""
     name = os.path.basename(src)
@@ -372,6 +430,8 @@ def process_raw(base, src, ups, fake=False):
         cuda = torch.cuda.is_available()
     except ImportError:
         pass
+    if cuda and not fake:
+        cuda = ensure_cuda_libs()                    # else subtitles fall back to the CPU
     cfg = copy.deepcopy(config.DEFAULTS)
     cfg.update({k: v for k, v in job["settings"].items() if k in cfg})
     lib = os.path.join(base, "processed", stem)

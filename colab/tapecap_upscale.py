@@ -19,12 +19,14 @@ Needs the whole TapeCap repository (this file's parent folder), not just this sc
 """
 import argparse
 import copy
+import errno
 import glob
 import json
 import re
 import os
 import shutil
 import subprocess
+import tempfile
 import sys
 import time
 import urllib.request
@@ -409,6 +411,52 @@ def ensure_cuda_libs():
     return _CUDA_LIBS
 
 
+# Full processing runs on Colab's own disk: Google Drive's FUSE mount drops ("Transport endpoint is
+# not connected") under long, heavy writes, and a script can't re-mount it. Drive is only touched to
+# copy the tape in and the finished folder out (with retries).
+LOCAL = "/content/tapecap_local" if os.path.isdir("/content") else os.path.join(tempfile.gettempdir(), "tapecap_local")
+
+
+class DriveLost(Exception):
+    """Google Drive got disconnected – the notebook has to be restarted to re-mount it."""
+
+
+def drive_ok(base):
+    try:
+        os.listdir(base)
+        return True
+    except OSError as e:
+        return e.errno != errno.ENOTCONN
+
+
+def _retry(what, fn, *args):
+    for i in range(4):
+        try:
+            return fn(*args)
+        except OSError as e:
+            if e.errno == errno.ENOTCONN:
+                raise DriveLost(f"Google Drive disconnected while {what}") from e
+            if i == 3:
+                raise
+            log(f"  {what} failed ({e}) – retrying")
+            time.sleep(15 * (i + 1))
+
+
+def copy_to_drive(src_dir, dst_dir):
+    """Copy a finished folder to Drive file by file (each one retried), via .part names."""
+    os.makedirs(dst_dir, exist_ok=True)
+    for f in sorted(os.listdir(src_dir)):
+        s = os.path.join(src_dir, f)
+        if os.path.isdir(s):
+            copy_to_drive(s, os.path.join(dst_dir, f))
+            continue
+        d = os.path.join(dst_dir, f)
+        if os.path.exists(d) and os.path.getsize(d) == os.path.getsize(s):
+            continue                                    # already there (a retry after a hiccup)
+        _retry(f"copying {f} to Drive", shutil.copyfile, s, d + ".part")
+        _retry(f"finishing {f} on Drive", os.replace, d + ".part", d)
+
+
 def process_raw(base, src, ups, fake=False):
     """Run the whole TapeCap processor on a raw capture, then upscale. Returns result dict."""
     name = os.path.basename(src)
@@ -434,8 +482,13 @@ def process_raw(base, src, ups, fake=False):
         cuda = ensure_cuda_libs()                    # else subtitles fall back to the CPU
     cfg = copy.deepcopy(config.DEFAULTS)
     cfg.update({k: v for k, v in job["settings"].items() if k in cfg})
-    lib = os.path.join(base, "processed", stem)
-    cfg.update(originals_dir=os.path.dirname(src), library_dir=lib, work_dir=os.path.join(base, "work"),
+    for d in ("in", "out", "work"):                    # leftovers of an earlier tape
+        shutil.rmtree(os.path.join(LOCAL, d), ignore_errors=True)
+    indir, lib = os.path.join(LOCAL, "in"), os.path.join(LOCAL, "out", stem)
+    os.makedirs(indir, exist_ok=True)
+    log(f"Copying {name} from Drive to this computer ({os.path.getsize(src) / 1e9:.1f} GB)")
+    _retry(f"copying {name} from Drive", shutil.copyfile, src, os.path.join(indir, name))
+    cfg.update(originals_dir=indir, library_dir=lib, work_dir=os.path.join(LOCAL, "work"),
                upscale="off", cloud_upscale="off", notify="off", process_threads=os.cpu_count() or 2,
                whisper_device="cuda" if cuda else "cpu")
     os.makedirs(lib, exist_ok=True)
@@ -477,9 +530,18 @@ def process_raw(base, src, ups, fake=False):
     res = {"name": name, "title": title, "files": sorted(os.listdir(folder)), "factor": factor,
            "chapters": len(re.findall(r"^\s+\d+\. ", info, re.M)), "speech": int(speech.group(1)) if speech else 0,
            "entry": {k: entry.get(k) for k in ("filmed", "minutes", "upscaled")}}
-    with open(os.path.join(lib, "result.json.part"), "w") as f:
-        json.dump(res, f)
-    os.replace(os.path.join(lib, "result.json.part"), os.path.join(lib, "result.json"))   # TapeCap waits for this
+    remote = os.path.join(base, "processed", stem)
+    log(f"Copying the finished {title} to Drive")
+    copy_to_drive(folder, os.path.join(remote, title))
+    part = os.path.join(remote, "result.json.part")
+
+    def write_result():
+        with open(part, "w") as f:
+            json.dump(res, f)
+        os.replace(part, os.path.join(remote, "result.json"))   # TapeCap waits for this
+    _retry("writing result.json", write_result)
+    for d in ("in", "out", "work"):                    # free Colab's disk for the next tape
+        shutil.rmtree(os.path.join(LOCAL, d), ignore_errors=True)
     return res
 
 
@@ -524,6 +586,10 @@ def main():
 
     idle_since = None
     while True:
+        if not drive_ok(a.base):                       # a dead mount just looks like empty folders
+            log("⚠️ Google Drive got disconnected, so Colab stopped. Nothing is lost: the tapes stay "
+                "waiting. Choose Runtime → Restart session, then Run all.")
+            return 1
         raw = waiting_raw()
         if raw and not can_process():
             log("⚠️ Tapes are waiting for full processing, but only the upscaler was downloaded. Open the notebook "
@@ -558,6 +624,10 @@ def main():
             except Exception as e:
                 import traceback
                 traceback.print_exc()
+                if isinstance(e, DriveLost) or not drive_ok(a.base):
+                    log("⚠️ Google Drive got disconnected, so Colab stopped. Nothing is lost: "
+                        f"{name} stays waiting. Choose Runtime → Restart session, then Run all.")
+                    return 1
                 os.makedirs(failed_dir, exist_ok=True)
                 with open(os.path.join(failed_dir, name[:-4] + ".json"), "w") as f:
                     json.dump({"error": f"{type(e).__name__}: {e}"[:500]}, f)

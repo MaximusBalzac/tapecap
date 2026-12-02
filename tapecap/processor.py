@@ -8,9 +8,11 @@ For every new capture in the originals folder it builds <library>/<name>/ :
   <name>.srt, transcript.txt, contact_sheet.jpg, info.txt
 Originals are never modified. Interrupted jobs resume from the last finished step.
 """
+import collections
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -86,17 +88,26 @@ def step(name, pct=0):
         raise Cancelled()
 
 
-def run(cmd, dur=None, step_name=None, capture=False):
-    """Run a command; interruptible; optional progress from ffmpeg -progress."""
+def run(cmd, dur=None, step_name=None, capture=None):
+    """Run a command; interruptible; optional progress from ffmpeg -progress.
+    capture: return the stderr lines that contain this text (only those are kept, so a long tape
+    full of decoder warnings cannot pile up in memory; the error message uses a short tail)."""
     global current
     if not running:
         raise InterruptedError
     if dur and cmd[0] == "ffmpeg":
         cmd = cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:]
-    current = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True, errors="replace")
-    err = []
-    t = threading.Thread(target=lambda: err.extend(current.stderr), daemon=True)
+    proc = current = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True, errors="replace")
+    err = collections.deque(maxlen=100)
+    kept = []
+
+    def drain():
+        for line in proc.stderr:
+            err.append(line)
+            if capture and capture in line:
+                kept.append(line)
+    t = threading.Thread(target=drain, daemon=True)
     t.start()
     try:
         for line in current.stdout:
@@ -121,7 +132,7 @@ def run(cmd, dur=None, step_name=None, capture=False):
         raise Cancelled()
     if rc != 0:
         raise RuntimeError(f"{os.path.basename(cmd[0])} failed (rc={rc}): {''.join(err)[-400:]}")
-    return "".join(err) if capture else None
+    return "".join(kept) if capture else None
 
 
 def ff(*args):
@@ -133,7 +144,7 @@ def detect_crop(src, info):
     W, H = info["width"], info["height"]
     start = max(0, info["duration"] / 2 - 30)
     err = run(ff("-ss", f"{start:.0f}", "-t", "60", "-i", src,
-                 "-vf", "cropdetect=limit=24:round=2:reset=0", "-an", "-f", "null", "-"), capture=True)
+                 "-vf", "cropdetect=limit=24:round=2:reset=0", "-an", "-f", "null", "-"), capture="crop=")
     m = re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", err)
     if not m:
         return [W, H, 0, 0]
@@ -148,7 +159,7 @@ def detect_chapters(src, dur, cfg):
     times = []
     if cfg["chapters"]:
         err = run(ff("-i", src, "-vf", f"scale=180:120,scdet=threshold={cfg['chapter_sensitivity']}",
-                     "-an", "-f", "null", "-"), dur, "Finding chapters", capture=True)
+                     "-an", "-f", "null", "-"), dur, "Finding chapters", capture="lavfi.scd.time")
         times = sorted(float(t) for t in re.findall(r"lavfi\.scd\.time: ([0-9.]+)", err))
     chapters = [0.0]
     for t in times:
@@ -179,18 +190,15 @@ def audio_chain(cfg, final=True):
 
 
 _whisper = None
+# Whisper gets the audio in pieces of this many seconds (10 min = 38 MB of float32).
+# Decoding a whole tape at once (295 min = 1.1 GB) and letting faster-whisper build one
+# spectrogram over all of it took ~12 GB and crashed the Pi; per piece it stays well under 1 GB.
+TRANSCRIBE_CHUNK = 600
+RATE = 16000
 
 
-def transcribe(src, dur, cfg):
+def _whisper_model(cfg):
     global _whisper
-    if not cfg["transcribe"] or not devices.whisper_available():
-        return []
-    ac = audio_chain(cfg, final=False)
-    p = subprocess.run(ff("-v", "error", "-i", src, "-vn", *(["-af", ac] if ac else []),
-                          "-ac", "1", "-ar", "16000", "-f", "f32le", "-"), capture_output=True)
-    if p.returncode != 0 or not p.stdout:
-        return []
-    audio = np.frombuffer(p.stdout, np.float32)
     # cache key includes the thread count, so a settings change applies from the next tape
     dev = cfg.get("whisper_device", "cpu")          # "cuda" when processing runs on Colab
     key = (cfg["whisper_model"], cfg["process_threads"], dev)
@@ -206,17 +214,49 @@ def transcribe(src, dur, cfg):
             model = WhisperModel(cfg["whisper_model"], device="cpu", compute_type="int8",
                                  cpu_threads=cfg["process_threads"])
         _whisper = (key, model)
+    return _whisper[1]
+
+
+def transcribe(src, dur, cfg):
+    global current
+    if not cfg["transcribe"] or not devices.whisper_available():
+        return []
+    ac = audio_chain(cfg, final=False)
+    p = current = subprocess.Popen(ff("-v", "error", "-i", src, "-vn", *(["-af", ac] if ac else []),
+                                      "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     # English-only models must be told "en"; multilingual ones auto-detect when language is blank
     lang = "en" if cfg["whisper_model"].endswith(".en") else (cfg["language"] or None)
-    segs, _ = _whisper[1].transcribe(audio, language=lang, vad_filter=True, condition_on_previous_text=False)
     out = []
-    for s in segs:
-        if not running:
-            raise InterruptedError
-        step("Transcribing speech", min(99.9, s.end / max(dur, 1) * 100))
-        text = s.text.strip()
-        if text and s.no_speech_prob < 0.6 and s.avg_logprob > -1.0 and s.compression_ratio < 2.4:
-            out.append([s.start, s.end, text])
+    offset = 0.0                        # seconds of audio before the current piece
+    try:
+        while True:
+            buf = p.stdout.read(TRANSCRIBE_CHUNK * RATE * 4)
+            if not running:
+                raise InterruptedError
+            if len(buf) < 4:
+                break
+            audio = np.frombuffer(buf, np.float32, len(buf) // 4)
+            segs, _ = _whisper_model(cfg).transcribe(audio, language=lang, vad_filter=True,
+                                                     condition_on_previous_text=False)
+            for s in segs:
+                if not running:
+                    raise InterruptedError
+                step("Transcribing speech", min(99.9, (offset + s.end) / max(dur, 1) * 100))
+                text = s.text.strip()
+                if text and s.no_speech_prob < 0.6 and s.avg_logprob > -1.0 and s.compression_ratio < 2.4:
+                    out.append([offset + s.start, offset + s.end, text])
+            offset += len(audio) / RATE
+            del buf, audio, segs
+            step("Transcribing speech", min(99.9, offset / max(dur, 1) * 100))
+        rc = p.wait()
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.wait()
+        current = None
+    if rc != 0:
+        return []
     return out
 
 
@@ -465,6 +505,23 @@ def pending(cfg):
     return sorted(n for n in names if n not in done and n not in failed and n not in in_cloud)
 
 
+def limit_memory(cfg):
+    """Soft RLIMIT_AS from process_max_memory_gb (or TAPECAP_MAX_MEMORY_GB). Over it, allocations
+    raise MemoryError -> the tape is marked failed, instead of the Pi swapping itself to death.
+    Only the soft limit is set, so it can be changed again later (also inherited by ffmpeg)."""
+    gb = float(os.environ.get("TAPECAP_MAX_MEMORY_GB") or cfg.get("process_max_memory_gb") or 0)
+    _, hard = resource.getrlimit(resource.RLIMIT_AS)
+    soft = int(gb * 1024 ** 3) if gb > 0 else hard
+    if hard != resource.RLIM_INFINITY and soft > hard:
+        soft = hard
+    if resource.getrlimit(resource.RLIMIT_AS)[0] != soft:
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
+            log(f"Memory cap: {f'{gb:g} GB' if gb > 0 else 'off'}")
+        except (ValueError, OSError) as e:
+            log(f"Memory cap not set: {e}")
+
+
 def main():
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
@@ -493,6 +550,7 @@ def main():
     threading.Thread(target=cloud_loop, daemon=True, name="cloud").start()
     while running:
         cfg = config.load()
+        limit_memory(cfg)
         if os.path.exists(CANCEL):
             os.remove(CANCEL)                   # stale cancel request
         try:
@@ -522,6 +580,9 @@ def main():
                 status.set(last={"tape": name, "done": time.strftime("%Y-%m-%d %H:%M"), "ok": False,
                                  "error": "cancelled"})
             except Exception as e:
+                if isinstance(e, MemoryError):
+                    e = RuntimeError(f"out of memory (over the {cfg.get('process_max_memory_gb')} GB "
+                                     "process_max_memory_gb cap)")
                 log(f"FAILED {name}: {e}")
                 f = read_json(FAILED, {})
                 f[name] = {"error": str(e)[:500], "time": time.strftime("%Y-%m-%d %H:%M")}

@@ -81,6 +81,9 @@ DEFAULTS = {
     "hermes_bin": "",
     # --- system ---------------------------------------------------------
     "process_threads": 3,
+    # cap on the processor's memory (address space, GB; 0 = no cap). Going over makes the current
+    # tape fail with "out of memory" instead of filling RAM + swap and freezing the Pi.
+    "process_max_memory_gb": 8,
     "web_port": 8787,
     "web_bind": "0.0.0.0",
 }
@@ -156,7 +159,7 @@ def validate(new):
     rng = {"start_seconds": (0.2, 30), "stop_blank_seconds": (3, 600), "min_keep_seconds": (0, 3600),
            "max_record_minutes": (0, 1000), "blank_tolerance": (4, 80), "blank_fraction": (0.5, 0.999),
            "record_quality": (14, 30), "loudness_target": (-30, -8), "output_height": (240, 1080),
-           "chapter_sensitivity": (3, 60), "date_scan_every": (1, 30), "cloud_budget_gb": (1, 10000), "cloud_denoise": (0.0, 1.0), "process_threads": (1, 64), "web_port": (1024, 65535)}
+           "chapter_sensitivity": (3, 60), "date_scan_every": (1, 30), "cloud_budget_gb": (1, 10000), "cloud_denoise": (0.0, 1.0), "process_threads": (1, 64), "process_max_memory_gb": (0, 1024), "web_port": (1024, 65535)}
     for k, (lo, hi) in rng.items():
         if not lo <= cfg[k] <= hi:
             errors[k] = f"must be between {lo} and {hi}"

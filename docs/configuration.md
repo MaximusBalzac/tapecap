@@ -111,11 +111,12 @@ See [Upscaling → Google's cloud](upscaling.md#upscaling-in-googles-cloud-no-gr
 
 | Setting | Default | Description |
 |---|---|---|
-| `cloud_upscale` | `off` | `off`, `selected` (☁️ button in the Library) or `all` (every new tape) |
+| `cloud_upscale` | `off` | `off`, `selected` (☁️ button in the Library), `all` (every new tape) or `process` (upload each raw capture right away; Colab does all the processing) |
 | `cloud_upscale_backend` | `colab` | `colab`: Google Drive + the notebook (you press Run). `gcloud`: Cloud Run L4 job, started automatically. |
 | `cloud_remote` | `gdrive` | rclone remote name (`rclone listremotes`) |
 | `cloud_path` | `TapeCap` | Folder on the remote. For `gcloud`, include the bucket: `<bucket>/TapeCap`. |
 | `cloud_budget_gb` | `8` | Most GB waiting in the cloud at once |
+| `cloud_split_gb` | `0` | `process` mode only: cut a capture bigger than this many GB into parts of equal length (each under the limit) before uploading. Each part is processed as its own tape, named by the time it was recorded. The uncut original is kept as `<name>_uncut.mp4` in a hidden `.split/` folder next to it. `0` = never cut. |
 | `cloud_enhance` | `medium` | Brighten dark and backlit scenes and correct levels before upscaling: `off`, `light`, `medium` or `strong` |
 | `cloud_despeckle` | `true` | Remove specks before the AI upscales, so it doesn't sharpen them into crisp white dots |
 | `cloud_model` | `realesr-animevideov3` | Fast (about 1.5–2 h of free Colab time per hour of tape). `realesr-general-x4v3` is best for noisy tapes: it smooths tape noise instead of sharpening it, but is about twice as slow. |

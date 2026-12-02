@@ -10,6 +10,7 @@ Originals are never modified. Interrupted jobs resume from the last finished ste
 """
 import collections
 import json
+import math
 import os
 import re
 import resource
@@ -505,6 +506,72 @@ def pending(cfg):
     return sorted(n for n in names if n not in done and n not in failed and n not in in_cloud)
 
 
+def split_for_cloud(cfg, name):
+    """Process mode: cut a capture bigger than cloud_split_gb into parts of about equal length
+    (stream copy, cut at keyframes) before it is uploaded. Each part gets a capture name shifted
+    by its start time (VHS_..._18-56-25 -> ..._18-56-25 + ..._19-41-10) so it is picked up as a
+    tape of its own; the uncut original moves to a hidden .split/ folder beside it as <name>_uncut.mp4.
+    Returns the part names, or None when the tape is left whole."""
+    limit = float(cfg.get("cloud_split_gb") or 0) * 1e9
+    src = find_original(cfg, name)
+    size = os.path.getsize(src)
+    if limit <= 0 or size <= limit:
+        return None
+    m = re.fullmatch(r"(.+)_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(_recovered)?\.mp4", name)
+    if not m:
+        return None
+    folder = os.path.dirname(src)
+    if shutil.disk_usage(folder).free < size * 1.1:
+        log(f"Not cutting {name}: not enough free disk space for the parts")
+        return None
+    dur = probe(src)["duration"]
+    n = math.ceil(size / (limit * 0.95))          # margin: cuts snap to the next keyframe
+    if dur < 60 * n:
+        return None
+    stem = name[:-4]
+    hidden = os.path.join(folder, ".split")
+    tmp = os.path.join(hidden, stem + ".parts")
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    log(f"Cutting {name} ({size / 1e9:.1f} GB) into {n} parts before uploading")
+    status.set(state="working", tape=name, step=f"Cutting into {n} parts for upload", pct=0, step_pct=0)
+    try:
+        cuts = ",".join(f"{dur * i / n:.3f}" for i in range(1, n))
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-nostdin", "-y", "-i", src,
+                            "-map", "0", "-c", "copy", "-f", "segment", "-segment_times", cuts,
+                            "-reset_timestamps", "1", os.path.join(tmp, "part%03d.mp4")],
+                           capture_output=True, text=True, timeout=6 * 3600)
+        parts = sorted(f for f in os.listdir(tmp) if f.endswith(".mp4"))
+        if r.returncode != 0 or len(parts) < 2:
+            raise RuntimeError((r.stderr or "").strip()[-300:] or f"ffmpeg made {len(parts)} part(s)")
+        durs = [probe(os.path.join(tmp, f))["duration"] for f in parts]
+        if abs(sum(durs) - dur) > 5:
+            raise RuntimeError(f"parts add up to {sum(durs):.0f}s, the tape is {dur:.0f}s")
+        start = time.mktime(time.strptime(m.group(2), "%Y-%m-%d_%H-%M-%S"))
+        names, offset = [], 0.0
+        for d in durs:
+            t = int(start + offset)
+            while True:                                # never clash with another capture
+                new = f"{m.group(1)}_{time.strftime('%Y-%m-%d_%H-%M-%S', time.localtime(t))}{m.group(3) or ''}.mp4"
+                if new not in names and (new == name or not os.path.exists(os.path.join(folder, new))):
+                    break
+                t += 1
+            names.append(new)
+            offset += d
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    kept = os.path.join(hidden, stem + "_uncut.mp4")  # not a capture name, so never picked up again
+    os.replace(src, kept)                             # (the first part reuses the original's name)
+    for f, new in zip(parts, names):
+        os.replace(os.path.join(tmp, f), os.path.join(folder, new))
+    shutil.rmtree(tmp, ignore_errors=True)
+    log(f"Cut {name} into {', '.join(names)}; original kept as {kept}")
+    notify(cfg, f"✂️ {name} was {size / 1e9:.1f} GB, so it was cut into {n} parts before uploading: "
+                + ", ".join(f"{x[:-4]} ({fmt_minutes(d)})" for x, d in zip(names, durs)))
+    return names
+
+
 def limit_memory(cfg):
     """Soft RLIMIT_AS from process_max_memory_gb (or TAPECAP_MAX_MEMORY_GB). Over it, allocations
     raise MemoryError -> the tape is marked failed, instead of the Pi swapping itself to death.
@@ -562,6 +629,11 @@ def main():
                    step_pct=0, queue=queue)
         if queue and cloud.process_in_cloud(cfg):
             for name in queue:                   # Colab does all the processing: just hand them over
+                try:
+                    if split_for_cloud(cfg, name):
+                        continue                 # the parts are new tapes: queued on the next pass
+                except Exception as e:
+                    log(f"Could not cut {name}, uploading it whole: {e}")
                 cloud.queue_raw(cfg, name)
                 log(f"Cloud: {name} will be processed in Colab")
             cloud.poke()

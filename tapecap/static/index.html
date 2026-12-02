@@ -275,6 +275,7 @@ const SECTIONS = [
   ["cloud_upscale_backend","Where","select","colab = Google Drive + the TapeCap Colab notebook on the free T4 GPU – you press Run (free). gcloud = Google Cloud Run L4 job, fully automatic but PAID per use (needs billing; set up with cloud/deploy_gcloud.sh)."],
   ["cloud_remote","rclone remote","text","Name of the rclone remote: your Google Drive (colab) or Cloud Storage (gcloud). Set it up once with: rclone config"],
   ["cloud_path","Cloud folder","text","Folder on that remote. colab: TapeCap  ·  gcloud: <bucket>/TapeCap"],
+  ["cloud_split_gb","Cut big tapes before uploading (GB)","number","process mode only. A capture bigger than this is cut into equal parts (each under this size) before uploading; each part is processed and shows up in the Library as its own tape, named by the time that part was recorded. Smaller files upload more reliably and fit in one Colab session. The uncut original is kept as <name>_uncut.mp4 in a hidden .split folder next to it (delete it yourself once the parts look right). 0 = never cut."],
   ["cloud_budget_gb","Max GB in the cloud at once","number","Free Google Drive has 15 GB – keep this below that."],
   ["cloud_enhance","Enhance picture (dark / backlit scenes)","select","Brightens rooms left dark by a lamp or window and gently corrects levels, before upscaling. Normal, well-lit scenes are left alone. off · light · medium · strong"],
   ["cloud_despeckle","Remove specks before upscaling","bool","Stops the AI from sharpening tape specks into crisp white dots."],

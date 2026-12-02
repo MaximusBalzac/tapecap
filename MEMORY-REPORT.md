@@ -80,8 +80,8 @@ Repo `/home/admin/tapecap`:
 
 * **Pre-fix state**: commit `881b2da`, tagged **`pre-memory-fix`**. The tracked tree was clean,
   so no extra snapshot commit was needed.
-* **The fix**: in the commit right after that one. Its hash is in `git log` /
-  `git log -1 --format=%H`; the commit message is "Processor: bounded memory for transcription …".
+* **The fix**: commit **`dea0a2b`** ("Processor: bounded memory for transcription …").
+  A small follow-up commit, `MEMORY-REPORT: record fix commit hash`, only edits this report.
 * **Roll back**: `git -C ~/tapecap checkout pre-memory-fix -- tapecap/processor.py tapecap/config.py`
 
 Files:

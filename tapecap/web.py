@@ -10,7 +10,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import cleanup, cloud, config, devices, editor
+from . import cleanup, cloud, config, devices, editor, usb
 from .notify import hermes_path
 from .processor import CANCEL, FAILED, STATUS, cut_tape, extract_sections, state_path
 from .util import disk_free, read_json, write_json
@@ -302,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(editor.filmstrip(cfg, q.get("folder", [""])[0]))
             except Exception as e:
                 return self._json({"error": str(e)}, 404)
+        if path == "/api/usb":
+            return self._json({"drives": usb.drives(cfg), "job": dict(usb.JOB)})
         if path == "/api/cleanup":
             return self._json(cleanup.uncut(cfg))
         if path == "/api/trash":
@@ -439,6 +441,17 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=_sections, args=(cfg, name, secs, self.capture.event, whole_done),
                              daemon=True).start()
             return self._json({"ok": True})
+        if path == "/api/usb/copy":
+            try:
+                usb.start(cfg, data.get("folder", ""), data.get("device", ""))
+                return self._json({"ok": True})
+            except ValueError as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+        if path == "/api/usb/eject":
+            try:
+                return self._json({"ok": True, "result": usb.eject(cfg, data.get("device", ""))})
+            except ValueError as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
         if path == "/api/cleanup":
             n, freed = cleanup.clean(cfg)
             return self._json({"ok": True, "deleted": n, "freed": freed})

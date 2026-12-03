@@ -139,6 +139,8 @@ Add `?download` to any `/files/…` URL to get a "save as" download. Paths are c
 |---|---|
 | `POST /api/sections {"name": "<original>.mp4", "sections": [[start_s, end_s], …]}` | 🎯 Pick sections: copy each section (at least 5 s; stream copy, so it may start a few seconds early at the previous keyframe) out as a new capture named by the time it was recorded. Each is processed like a new tape. An unprocessed original is then kept out of the queue (shown as failed: "Not processed whole – …"; Retry processes it whole). |
 | `POST /api/cut {"name": "<original>.mp4", "parts": n}` | ✂️ Cut an unprocessed original into n equal parts (2–50), each a tape of its own. The uncut original moves to `.split/<name>_uncut.mp4`. |
+| `GET /api/usb` | 💾 USB drives that can be copied to (never the library/backup drive or one in /etc/fstab) and the current copy job. |
+| `POST /api/usb/copy {folder, device}` · `POST /api/usb/eject {device}` | Copy a tape's video + subtitles to `<drive>/TapeCap/` (checked by reading it back) / unmount and power off the drive. |
 | `GET /api/cleanup` · `POST /api/cleanup` | 🧹 List uncut originals (with the state of each part) / delete those whose parts are all processed. |
 
 ## Examples

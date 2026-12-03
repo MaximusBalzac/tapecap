@@ -68,6 +68,7 @@ dialog .x{position:absolute;top:8px;right:8px}
 </section>
 
 <section id="tab-library" hidden>
+  <div class="card" id="usb" hidden></div>
   <div class="card"><div class="tapes" id="tapes"></div><p class="mute" id="libEmpty" hidden>No tapes yet – play one and it will appear here.</p></div>
   <div class="card" id="cleanup" hidden></div>
   <div class="card" id="trash" hidden></div>
@@ -207,6 +208,7 @@ async function loadLibrary(){
         ${mp4 ? `<button class="b" onclick="play('${mp4}','${srt}')">▶ Play</button><a class="b" href="${mp4}?download" download>Download</a>` : ""}
         ${t.files.includes("transcript.txt") ? `<a class="b" href="${base}transcript.txt" target="_blank">Transcript</a>` : ""}
         ${t.files.includes(t.name + "_SD.mp4") ? `<a class="b" href="${base}${encodeURIComponent(t.name+"_SD.mp4")}?download" download>Standard version</a>` : ""}
+        ${t.folder && (t.files.includes(t.name + ".mp4") || t.files.includes(t.name + "_SD.mp4")) ? `<button class="b" onclick="copyToUsb('${esc(t.folder)}')">💾 Copy to USB</button>` : ""}
         ${t.status === "done" && t.folder ? `<button class="b" onclick="openEditor('${esc(t.folder)}')">✂️ Edit</button>` : ""}
         ${t.folder ? `<button class="b" onclick="deleteTape('${esc(t.folder)}', ${t.original_path ? "true" : "false"})">🗑 Delete</button>` : ""}
         ${cloudBtn(t)}
@@ -382,5 +384,6 @@ window.START_HASH = location.hash; show(location.hash.startsWith("#edit=") ? "li
 </script>
 <script src="/static/editor.js"></script>
 <script src="/static/sections.js"></script>
+<script src="/static/usb.js"></script>
 </body>
 </html>

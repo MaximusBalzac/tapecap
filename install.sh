@@ -49,6 +49,8 @@ TimeoutStopSec=120
 [Install]
 WantedBy=multi-user.target
 EOF
+# 💾 Copy to USB: let the service mount/eject USB drives (udisks2) without a desktop session
+sed "s/\"admin\"/\"$USER_NAME\"/" "$APP/system/50-tapecap-usb.rules" | sudo tee /etc/polkit-1/rules.d/50-tapecap-usb.rules >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable --now tapecap
 sleep 3

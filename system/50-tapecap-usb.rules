@@ -1,0 +1,14 @@
+// TapeCap "Copy to USB": let the TapeCap service (user admin, no desktop session)
+// mount, unmount and power off removable drives through udisks2.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "admin" &&
+        (action.id == "org.freedesktop.udisks2.filesystem-mount" ||
+         action.id == "org.freedesktop.udisks2.filesystem-mount-other-seat" ||
+         action.id == "org.freedesktop.udisks2.filesystem-unmount-others" ||
+         action.id == "org.freedesktop.udisks2.eject-media" ||
+         action.id == "org.freedesktop.udisks2.eject-media-other-seat" ||
+         action.id == "org.freedesktop.udisks2.power-off-drive" ||
+         action.id == "org.freedesktop.udisks2.power-off-drive-other-seat")) {
+        return polkit.Result.YES;
+    }
+});

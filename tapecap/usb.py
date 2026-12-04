@@ -20,6 +20,7 @@ from .util import log
 FOLDER = "TapeCap"                     # files go to <drive>/TapeCap/
 FAT_LIMIT = 4 * 1024 ** 3 - 1          # biggest file FAT32 can hold
 CHUNK = 4 << 20
+SYNC_EVERY = 64 << 20                  # flush to the drive every 64 MB
 
 JOB = {}                               # the copy running now (shown in the Library)
 QUEUE = []                             # tapes (library folder names) waiting to be copied
@@ -209,7 +210,6 @@ def _worker(cfg, d):
             except TapeError as e:
                 RESULTS.append({"tape": folder, "ok": False, "error": str(e)})
                 log(f"Copy to USB: skipped {folder}: {e}")
-        os.sync()
         _set(state="done", tape="", file="", finished=time.time())
     except Exception as e:                       # the drive itself failed: stop, keep the rest queued
         log(f"Copy to USB failed: {e}")
@@ -251,6 +251,8 @@ def _copy_one(cfg, d, mount, folder):
                 h.update(b)
                 fo.write(b)
                 done += len(b)
+                if done % SYNC_EVERY < CHUNK:      # push it to the drive as we go, so the bar shows
+                    os.fdatasync(fo.fileno())      # what is really on it (not what waits in memory)
                 _set(done=done)
             fo.flush()
             os.fsync(fo.fileno())
@@ -271,6 +273,14 @@ def _copy_one(cfg, d, mount, folder):
             os.remove(part)
             raise TapeError(f"the copy of {name} on the drive doesn't match the original – the drive may be faulty")
         os.replace(part, dst)
+        try:                                   # make the new name stick on the drive too
+            fd = os.open(dst_dir, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
     return total
 
 

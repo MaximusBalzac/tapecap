@@ -303,7 +303,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json({"error": str(e)}, 404)
         if path == "/api/usb":
-            return self._json({"drives": usb.drives(cfg), "job": dict(usb.JOB)})
+            return self._json(usb.state(cfg))
         if path == "/api/cleanup":
             return self._json(cleanup.uncut(cfg))
         if path == "/api/trash":
@@ -441,9 +441,18 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=_sections, args=(cfg, name, secs, self.capture.event, whole_done),
                              daemon=True).start()
             return self._json({"ok": True})
+        if path == "/api/usb/add":
+            try:
+                return self._json({"ok": True, "position": usb.add(cfg, data.get("folder", "")),
+                                   "running": usb.busy()})
+            except ValueError as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+        if path == "/api/usb/remove":
+            usb.remove(os.path.basename(data.get("folder", "")))
+            return self._json({"ok": True})
         if path == "/api/usb/copy":
             try:
-                usb.start(cfg, data.get("folder", ""), data.get("device", ""))
+                usb.start(cfg, data.get("device", ""))
                 return self._json({"ok": True})
             except ValueError as e:
                 return self._json({"ok": False, "error": str(e)}, 400)

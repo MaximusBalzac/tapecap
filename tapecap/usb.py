@@ -21,7 +21,9 @@ FOLDER = "TapeCap"                     # files go to <drive>/TapeCap/
 FAT_LIMIT = 4 * 1024 ** 3 - 1          # biggest file FAT32 can hold
 CHUNK = 4 << 20
 
-JOB = {}                               # the one copy that runs at a time (shown in the Library)
+JOB = {}                               # the copy running now (shown in the Library)
+QUEUE = []                             # tapes (library folder names) waiting to be copied
+RESULTS = []                           # what happened to each tape of the current/last run
 _lock = threading.Lock()
 
 
@@ -132,81 +134,144 @@ def busy():
     return JOB.get("state") in ("starting", "copying", "checking")
 
 
-def start(cfg, folder, device):
-    """Check everything, then copy in the background. Raises ValueError with a message for the user."""
+class TapeError(Exception):
+    """This one tape can't be copied; carry on with the rest of the queue."""
+
+
+def _size(cfg, folder):
+    try:
+        return sum(os.path.getsize(f) for f in files_for(cfg, folder))
+    except (ValueError, OSError):
+        return 0
+
+
+def state(cfg):
+    with _lock:
+        q, res, job = list(QUEUE), list(RESULTS), dict(JOB)
+    return {"drives": drives(cfg), "job": job, "results": res,
+            "queue": [{"folder": f, "size": _size(cfg, f)} for f in q]}
+
+
+def add(cfg, folder):
+    """Put a tape in the USB queue. Returns its place in the queue (1 = next)."""
+    folder = os.path.basename(folder)
+    files_for(cfg, folder)                       # raises ValueError if there is nothing to copy
+    with _lock:
+        if folder in QUEUE or (busy() and JOB.get("tape") == folder):
+            raise ValueError("this tape is already in the USB queue")
+        QUEUE.append(folder)
+        return len(QUEUE)
+
+
+def remove(folder):
+    with _lock:
+        if folder in QUEUE:
+            QUEUE.remove(folder)
+
+
+def start(cfg, device):
+    """Copy everything in the queue to this drive, one tape after another, in the background."""
     if busy():
-        raise ValueError("a copy to USB is already running – wait for it to finish")
+        raise ValueError("a copy to USB is already running – tapes you add join the queue")
+    if not QUEUE:
+        raise ValueError("the USB queue is empty")
     d = _find(cfg, device)
     if not d:
         raise ValueError("that USB drive is not plugged in any more")
-    files = files_for(cfg, folder)
-    total = sum(os.path.getsize(f) for f in files)
-    big = max(os.path.getsize(f) for f in files)
-    if d["fs"] == "vfat" and big > FAT_LIMIT:
-        raise ValueError(f"this drive is formatted as FAT32, which can't hold a file bigger than 4 GB, "
-                         f"and this video is {big / 1e9:.1f} GB. Reformat the drive as exFAT "
-                         f"(on a computer: Format → exFAT) and try again.")
+    need = sum(_size(cfg, f) for f in QUEUE)
+    if d["free"] is not None and d["free"] < need + (20 << 20):
+        raise ValueError(f"not enough room on the drive for everything in the queue: needs {need / 1e9:.1f} GB, "
+                         f"{d['free'] / 1e9:.1f} GB free. Remove some tapes from the queue.")
     with _lock:
         JOB.clear()
-        JOB.update({"state": "starting", "tape": os.path.basename(folder), "device": d["device"],
-                    "disk": d["disk"], "drive": d["label"] or d["name"], "done": 0, "total": total,
-                    "file": "", "error": "", "started": time.time()})
-    threading.Thread(target=_copy, args=(d, files, total), daemon=True, name="usb-copy").start()
+        RESULTS.clear()
+        JOB.update({"state": "starting", "tape": "", "device": d["device"], "disk": d["disk"],
+                    "drive": d["label"] or d["name"], "done": 0, "total": 0, "file": "", "error": "",
+                    "started": time.time(), "count": 0})
+    threading.Thread(target=_worker, args=(cfg, d), daemon=True, name="usb-copy").start()
 
 
-def _copy(d, files, total):
+def _worker(cfg, d):
     try:
         mount = _mount(d)
         _set(mount=mount)
-        st = os.statvfs(mount)
-        free = st.f_bavail * st.f_frsize
-        if free < total + (20 << 20):
-            raise RuntimeError(f"not enough room on the drive: needs {total / 1e9:.1f} GB, "
-                               f"{free / 1e9:.1f} GB free")
-        dst_dir = os.path.join(mount, FOLDER)
-        os.makedirs(dst_dir, exist_ok=True)
-        done = 0
-        for src in files:
-            name = os.path.basename(src)
-            dst = os.path.join(dst_dir, name)
-            part = dst + ".part"
-            _set(state="copying", file=name)
-            h = hashlib.sha1()
-            with open(src, "rb") as fi, open(part, "wb") as fo:
-                while True:
-                    b = fi.read(CHUNK)
-                    if not b:
-                        break
-                    h.update(b)
-                    fo.write(b)
-                    done += len(b)
-                    _set(done=done)
-                fo.flush()
-                os.fsync(fo.fileno())
-            # read it back from the drive itself (not from memory) and compare
-            _set(state="checking")
-            h2 = hashlib.sha1()
-            with open(part, "rb") as fi:
-                try:
-                    os.posix_fadvise(fi.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-                except (AttributeError, OSError):
-                    pass
-                while True:
-                    b = fi.read(CHUNK)
-                    if not b:
-                        break
-                    h2.update(b)
-            if h.hexdigest() != h2.hexdigest():
-                os.remove(part)
-                raise RuntimeError(f"the copy of {name} on the drive doesn't match the original – "
-                                   f"the drive may be faulty")
-            os.replace(part, dst)
+        while True:
+            with _lock:
+                if not QUEUE:
+                    break
+                folder = QUEUE.pop(0)
+                JOB.update(tape=folder, done=0, total=0, file="", started=time.time(), state="copying",
+                           count=JOB.get("count", 0) + 1)
+            try:
+                size = _copy_one(cfg, d, mount, folder)
+                RESULTS.append({"tape": folder, "ok": True, "size": size})
+                log(f"Copied {folder} to USB drive {JOB.get('drive')} ({size / 1e9:.1f} GB)")
+            except TapeError as e:
+                RESULTS.append({"tape": folder, "ok": False, "error": str(e)})
+                log(f"Copy to USB: skipped {folder}: {e}")
         os.sync()
-        _set(state="done", file="", finished=time.time())
-        log(f"Copied {JOB.get('tape')} to USB drive {JOB.get('drive')} ({total / 1e9:.1f} GB)")
-    except Exception as e:
+        _set(state="done", tape="", file="", finished=time.time())
+    except Exception as e:                       # the drive itself failed: stop, keep the rest queued
         log(f"Copy to USB failed: {e}")
+        with _lock:
+            if JOB.get("tape") and JOB.get("state") in ("copying", "checking"):
+                RESULTS.append({"tape": JOB["tape"], "ok": False, "error": str(e)})
         _set(state="failed", error=str(e), finished=time.time())
+
+
+def _copy_one(cfg, d, mount, folder):
+    try:
+        files = files_for(cfg, folder)
+    except ValueError as e:
+        raise TapeError(str(e))
+    total = sum(os.path.getsize(f) for f in files)
+    big = max(os.path.getsize(f) for f in files)
+    _set(total=total)
+    if d["fs"] == "vfat" and big > FAT_LIMIT:
+        raise TapeError(f"the drive is formatted as FAT32, which can't hold a file bigger than 4 GB, and this "
+                        f"video is {big / 1e9:.1f} GB. Reformat the drive as exFAT (on a computer: Format → exFAT).")
+    st = os.statvfs(mount)
+    free = st.f_bavail * st.f_frsize
+    if free < total + (20 << 20):
+        raise TapeError(f"not enough room on the drive: needs {total / 1e9:.1f} GB, {free / 1e9:.1f} GB free")
+    dst_dir = os.path.join(mount, FOLDER)
+    os.makedirs(dst_dir, exist_ok=True)
+    done = 0
+    for src in files:
+        name = os.path.basename(src)
+        dst = os.path.join(dst_dir, name)
+        part = dst + ".part"
+        _set(state="copying", file=name)
+        h = hashlib.sha1()
+        with open(src, "rb") as fi, open(part, "wb") as fo:
+            while True:
+                b = fi.read(CHUNK)
+                if not b:
+                    break
+                h.update(b)
+                fo.write(b)
+                done += len(b)
+                _set(done=done)
+            fo.flush()
+            os.fsync(fo.fileno())
+        # read it back from the drive itself (not from memory) and compare
+        _set(state="checking")
+        h2 = hashlib.sha1()
+        with open(part, "rb") as fi:
+            try:
+                os.posix_fadvise(fi.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            except (AttributeError, OSError):
+                pass
+            while True:
+                b = fi.read(CHUNK)
+                if not b:
+                    break
+                h2.update(b)
+        if h.hexdigest() != h2.hexdigest():
+            os.remove(part)
+            raise TapeError(f"the copy of {name} on the drive doesn't match the original – the drive may be faulty")
+        os.replace(part, dst)
+    return total
 
 
 def eject(cfg, device):

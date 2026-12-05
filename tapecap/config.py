@@ -47,6 +47,8 @@ DEFAULTS = {
     "chapters": True,
     "chapter_sensitivity": 15,       # scene-cut threshold (lower = more chapters)
     "contact_sheet": True,
+    "skip_duplicates": True,         # don't process a capture whose video is already in the Library
+                                     # (same or longer) – found by comparing the sound
     # --- filmed date (camcorder date stamp) -----------------------------
     "date_scan": True,               # read the on-screen date stamp (RapidOCR)
     "name_by_filmed_date": True,     # library name = <filmed date>_<capture name>

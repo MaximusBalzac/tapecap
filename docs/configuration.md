@@ -91,6 +91,7 @@ See **[Upscaling](upscaling.md)** for a full explanation.
 | `chapters` | `true` | Adds chapters at scene cuts (camera stop/start), at least 30 s apart. Long continuous shots also get a chapter every 5 minutes. |
 | `chapter_sensitivity` | `15` | Scene-change score needed for a chapter (3–60). Lower gives more chapters. |
 | `contact_sheet` | `true` | Thumbnail grid (`contact_sheet.jpg`), one image per chapter, 8–16 images. |
+| `skip_duplicates` | `true` | Before processing a new capture, compare its sound with every tape in the Library. If the same video is already there at the same length or longer, the capture is not processed and shows as failed with **Process anyway**. A longer version is processed normally; 🔁 Duplicates in the Library then offers to delete the shorter one. |
 
 ## Filmed date
 

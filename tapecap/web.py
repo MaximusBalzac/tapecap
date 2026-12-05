@@ -10,7 +10,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import cleanup, cloud, config, devices, editor, usb
+from . import cleanup, cloud, config, devices, dupes, editor, usb
 from .notify import hermes_path
 from .processor import CANCEL, FAILED, STATUS, cut_tape, extract_sections, state_path
 from .util import disk_free, read_json, write_json
@@ -302,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(editor.filmstrip(cfg, q.get("folder", [""])[0]))
             except Exception as e:
                 return self._json({"error": str(e)}, 404)
+        if path == "/api/dupes":
+            return self._json(dupes.results(cfg))
         if path == "/api/usb":
             return self._json(usb.state(cfg))
         if path == "/api/cleanup":
@@ -373,6 +375,7 @@ class Handler(BaseHTTPRequestHandler):
             f.pop(name, None)
             write_json(FAILED, f)
             shutil.rmtree(os.path.join(cfg["work_dir"], "process", name[:-4]), ignore_errors=True)
+            dupes.allow(name)                        # Process anyway: even if it is a duplicate
             return self._json({"ok": True})
         if path == "/api/edit/save":
             try:
@@ -441,6 +444,36 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=_sections, args=(cfg, name, secs, self.capture.event, whole_done),
                              daemon=True).start()
             return self._json({"ok": True})
+        if path == "/api/dupes/scan":
+            return self._json({"ok": dupes.scan(cfg)})
+        if path == "/api/dupes/dismiss":
+            dupes.dismiss(data.get("a", ""), data.get("b", ""))
+            return self._json({"ok": True})
+        if path == "/api/dupes/delete":
+            # delete the shorter copies: one id, or every "drop" of the last scan (keep_longer)
+            r = dupes.results(cfg)
+            ids = [p["drop"] for p in r["pairs"] if p["same"]] if data.get("all") else [data.get("id", "")]
+            busy = {read_json(STATUS, {}).get("tape")} | set(cloud.raw_jobs(cfg)) | CUTTING
+            lib = {i["folder"]: i for i in library(cfg) if i.get("folder")}
+            deleted, errors = [], []
+            for tid in dict.fromkeys(ids):
+                it = r["items"].get(tid)
+                try:
+                    if not it:
+                        raise ValueError("not found – scan again")
+                    if (it.get("original") or "") in busy:
+                        raise ValueError("it is being processed right now")
+                    if it["kind"] == "library":
+                        editor.delete(cfg, it["folder"], True, lib.get(it["folder"], {}).get("original_path"))
+                    else:
+                        editor.delete_original(cfg, it["original_path"])
+                        f = read_json(FAILED, {})
+                        if f.pop(it["original"], None):
+                            write_json(FAILED, f)
+                    deleted.append(it["name"])
+                except Exception as e:
+                    errors.append(f"{(it or {}).get('name', tid)}: {e}")
+            return self._json({"ok": not errors, "deleted": deleted, "error": "; ".join(errors)})
         if path == "/api/usb/add":
             try:
                 return self._json({"ok": True, "position": usb.add(cfg, data.get("folder", "")),

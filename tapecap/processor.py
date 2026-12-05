@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from . import cloud, config, datestamp, devices
+from . import cloud, config, datestamp, devices, dupes
 from .notify import notify
 from .upscale import upscale
 from .util import fmt_minutes, log, probe, read_json, ts, write_json
@@ -673,6 +673,24 @@ def limit_memory(cfg):
             log(f"Memory cap not set: {e}")
 
 
+def skip_duplicate(cfg, name):
+    """True if this capture is already in the Library (same video, as long or longer): it is
+    marked in failed.json with the reason instead of being processed. Process anyway clears it."""
+    try:
+        path = next((os.path.join(r, name) for r, d, f in os.walk(cfg["originals_dir"]) if name in f), None)
+        msg = path and dupes.check_new(cfg, name, path)
+    except Exception as e:
+        log(f"Duplicate check of {name} failed, processing it anyway: {e}")
+        return False
+    if not msg:
+        return False
+    f = read_json(FAILED, {})
+    f[name] = {"error": msg, "time": time.strftime("%Y-%m-%d %H:%M"), "duplicate": True}
+    write_json(FAILED, f)
+    notify(cfg, f"🔁 {name} was not processed: {msg}")
+    return True
+
+
 def main():
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
@@ -711,6 +729,7 @@ def main():
             queue = []
         status.set(state="idle" if not queue else "working", tape=None, step=None, pct=0,
                    step_pct=0, queue=queue)
+        queue = [n for n in queue if not skip_duplicate(cfg, n)]
         if queue and cloud.process_in_cloud(cfg):
             for name in queue:                   # Colab does all the processing: just hand them over
                 try:

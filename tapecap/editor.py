@@ -361,6 +361,23 @@ def delete(cfg, folder, with_original=False, original_path=None):
     return tid
 
 
+def delete_original(cfg, original_path):
+    """Delete a capture that was never processed (to Recently deleted, like a tape)."""
+    op = os.path.realpath(os.path.join(cfg["originals_dir"], original_path))
+    if not op.startswith(os.path.realpath(cfg["originals_dir"]) + os.sep) or not os.path.isfile(op):
+        raise ValueError("original not found")
+    stem = os.path.basename(op)[:-4]
+    tid = time.strftime("%Y%m%d-%H%M%S") + "_" + stem
+    dest = os.path.join(_trash_dir(cfg), tid)
+    os.makedirs(dest)
+    shutil.move(op, os.path.join(dest, os.path.basename(op)))
+    write_json(os.path.join(dest, "trash.json"), {"name": stem, "deleted": time.strftime("%Y-%m-%d %H:%M"),
+                                                 "folder": None, "original": os.path.relpath(op, cfg["originals_dir"]),
+                                                 "entry": None})
+    log(f"Deleted the capture {stem} (restorable for {TRASH_DAYS} days)")
+    return tid
+
+
 def trash_list(cfg):
     out = []
     t = _trash_dir(cfg)
@@ -380,10 +397,11 @@ def restore(cfg, tid):
     meta = read_json(os.path.join(d, "trash.json"), None)
     if not meta:
         raise ValueError("not in Recently deleted")
-    target = os.path.join(cfg["library_dir"], meta["name"])
-    if os.path.exists(target):
-        raise ValueError("a tape with that name already exists")
-    shutil.move(os.path.join(d, "library"), target)
+    if os.path.isdir(os.path.join(d, "library")):          # (a capture deleted before processing has none)
+        target = os.path.join(cfg["library_dir"], meta["name"])
+        if os.path.exists(target):
+            raise ValueError("a tape with that name already exists")
+        shutil.move(os.path.join(d, "library"), target)
     if meta.get("original"):
         dst = os.path.join(cfg["originals_dir"], meta["original"])
         os.makedirs(os.path.dirname(dst), exist_ok=True)

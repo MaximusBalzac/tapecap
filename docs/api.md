@@ -139,6 +139,8 @@ Add `?download` to any `/files/…` URL to get a "save as" download. Paths are c
 |---|---|
 | `POST /api/sections {"name": "<original>.mp4", "sections": [[start_s, end_s], …]}` | 🎯 Pick sections: copy each section (at least 5 s; stream copy, so it may start a few seconds early at the previous keyframe) out as a new capture named by the time it was recorded. Each is processed like a new tape. An unprocessed original is then kept out of the queue (shown as failed: "Not processed whole – …"; Retry processes it whole). |
 | `POST /api/cut {"name": "<original>.mp4", "parts": n}` | ✂️ Cut an unprocessed original into n equal parts (2–50), each a tape of its own. The uncut original moves to `.split/<name>_uncut.mp4`. |
+| `GET /api/dupes` · `POST /api/dupes/scan` | 🔁 Last duplicate check (pairs of tapes with the same video, which to keep) / start a new check of the whole Library (audio fingerprints, cached). |
+| `POST /api/dupes/delete {id}` or `{all: true}` · `POST /api/dupes/dismiss {a, b}` | Delete the shorter copy (to Recently deleted, with its original) / mark a pair as not duplicates. |
 | `GET /api/usb` | 💾 USB drives that can be copied to (never the library/backup drive or one in /etc/fstab) and the current copy job. |
 | `POST /api/usb/add {folder}` · `POST /api/usb/remove {folder}` | Add a tape to / take it out of the USB queue (tapes added during a copy join the running copy). |
 | `POST /api/usb/copy {device}` · `POST /api/usb/eject {device}` | Copy everything queued (video + subtitles) to `<drive>/TapeCap/`, each checked by reading it back / unmount and power off the drive. |

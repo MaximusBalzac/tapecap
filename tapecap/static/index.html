@@ -69,6 +69,7 @@ dialog .x{position:absolute;top:8px;right:8px}
 
 <section id="tab-library" hidden>
   <div class="card" id="usb" hidden></div>
+  <div class="card" id="dupes"></div>
   <div class="card"><div class="tapes" id="tapes"></div><p class="mute" id="libEmpty" hidden>No tapes yet – play one and it will appear here.</p></div>
   <div class="card" id="cleanup" hidden></div>
   <div class="card" id="trash" hidden></div>
@@ -188,6 +189,7 @@ async function cutTape(name, size){
 
 async function loadLibrary(){
   loadCleanup();
+  if (window.loadDupes) loadDupes();
   if (window.loadTrash) loadTrash();
   const items = await api("/api/library");
   $("#libEmpty").hidden = items.length > 0;
@@ -215,7 +217,7 @@ async function loadLibrary(){
         ${!t.folder && t.original && t.original_size > 1e9 && !["processing", "done"].includes(t.status) && !t.cloud ? `<button class="b" onclick="cutTape('${esc(t.original)}', ${t.original_size})">✂️ Cut into parts</button>` : ""}
         ${t.cutting ? `<span class="tag processing">✂️ cutting into parts…</span>` : ""}
         ${t.original_path && !t.cutting && t.status !== "processing" && !["queued", "uploading", "uploaded"].includes(t.cloud) ? `<button class="b" onclick="openSections('${esc(t.original)}', '${esc(t.original_path)}')">🎯 Pick sections</button>` : ""}
-        ${t.original && t.status !== "processing" ? `<button class="b" onclick="reprocess('${esc(t.original)}')">${t.status === "failed" ? "Retry" : "Re-process"}</button>` : ""}
+        ${t.original && t.status !== "processing" ? `<button class="b" onclick="reprocess('${esc(t.original)}')">${t.status === "failed" ? (/^Duplicate/.test(t.error || "") ? "Process anyway" : "Retry") : "Re-process"}</button>` : ""}
       </div></div>`;
   }).join("");
 }
@@ -305,6 +307,7 @@ const SECTIONS = [
   ["chapters","Add chapters","bool","At camera stop/start points."],
   ["chapter_sensitivity","Chapter sensitivity","number","Lower = more chapters."],
   ["contact_sheet","Make contact sheet","bool",""],
+  ["skip_duplicates","Skip duplicate captures","bool","Before processing a new capture, compare its sound with the Library: if the same video is already there, as long or longer, it is not processed (it shows as failed with Process anyway). Use 🔁 Find duplicates in the Library to check the tapes you already have."],
  ]],
  ["Filmed date", [
   ["date_scan","Read the camcorder's date stamp","bool","Looks for a date burned into the picture (e.g. 3.16.90, or Sony's DATA CODE) anywhere in the tape."],
@@ -385,5 +388,6 @@ window.START_HASH = location.hash; show(location.hash.startsWith("#edit=") ? "li
 <script src="/static/editor.js"></script>
 <script src="/static/sections.js"></script>
 <script src="/static/usb.js"></script>
+<script src="/static/dupes.js"></script>
 </body>
 </html>

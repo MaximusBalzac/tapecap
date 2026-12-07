@@ -10,7 +10,7 @@ WANT_UPSCALER=1
 
 echo "== Installing system packages"
 sudo apt-get update -qq
-sudo apt-get install -y -qq ffmpeg v4l-utils alsa-utils python3-venv vulkan-tools unzip curl rclone >/dev/null
+sudo apt-get install -y -qq ffmpeg v4l-utils alsa-utils python3-venv vulkan-tools unzip curl rclone fonts-noto-color-emoji >/dev/null
 
 echo "== Python environment"
 [ -d "$APP/venv" ] || python3 -m venv "$APP/venv"

@@ -27,6 +27,8 @@ A built-in web **control panel** shows the live picture and progress, and lets y
 | 📅 **Filmed-date naming** | Reads the camcorder's date stamp burned into the picture (e.g. `3.16.90`, or Sony Digital8 DATA CODE `MAR 11 2006 8:12 PM`) anywhere in the tape, and names the tape by the date it was filmed. |
 | 📑 **Chapters & contact sheet** | Chapters at each camera stop/start point, plus a thumbnail sheet for every tape. |
 | ✂️ **Simple video editor** | Cut pieces out of the middle, trim, split and rearrange clips in the browser; non-destructive, with preview and undo. Delete tapes with a 30-day "Recently deleted" bin. |
+| 💾 **Copy to USB** | Queue finished tapes (video + subtitles) and copy them to a USB stick you just plugged in. Each copy is checked by reading it back, then ⏏ Eject makes it safe to unplug. |
+| 🔁 **Duplicate finder** | Compares the sound of every tape to find the same video captured twice (or a shorter piece of a longer tape), and offers to delete the shorter copy. New captures that are already in the Library are skipped before processing. |
 | 🖥️ **Web control panel** | Status, live preview, stop button, processing progress, library with in-browser playback, and all settings. |
 | 📱 **Phone notifications** | Optional Telegram (or other) messages through Hermes Agent when a tape finishes and when it has been processed. |
 | ♻️ **Crash-safe** | Recordings cut short by a crash or power cut are recovered. Interrupted processing resumes where it stopped. |
